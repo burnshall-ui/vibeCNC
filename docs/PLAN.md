@@ -151,8 +151,8 @@ came back without its M30 passed clean.
 
 ### IR
 
-What the parser already records, typed. X is always a diameter, in mm.
-Nothing in it is a G-code or M-code: those are dialect.
+What the parser already records, typed (`vibe_cnc/ir.py`). X is always a
+diameter, in mm. Nothing in it is a G-code or M-code: those are dialect.
 
 ```python
 Point = Tuple[float, float]            # (x diameter, z)
@@ -164,8 +164,6 @@ class Move:
     start: Point
     end: Point
     purpose: Purpose
-    feed: Optional[float] = None
-    feed_mode: Optional[Literal["mm_per_min", "mm_per_rev"]] = None
 
 @dataclass(frozen=True)
 class Arc:
@@ -175,32 +173,39 @@ class Arc:
     centre: Point                      # absolute; I/K or R is only how it was written
     radius: float
     clockwise: bool
-    purpose: Purpose
-    feed: Optional[float] = None
-
-@dataclass(frozen=True)
-class ThreadPass:
-    line: int
-    start: Point
-    end: Point
-    lead: float
+    purpose: Purpose = "cut"
 
 @dataclass(frozen=True)
 class ToolChange:
     line: int
     tool: int
-    offset: int
     at: Point
 
 @dataclass(frozen=True)
-class Spindle:
-    line: int
-    mode: Literal["css", "rpm", "clamp"]
-    value: float
-    direction: Optional[Literal["cw", "ccw", "stop"]] = None
+class Stock:                           # from a (STOCK D.. L.. Z..) comment
+    diameter: float
+    length: float
+    z_front: float
+
+@dataclass(frozen=True)
+class Toolpath:
+    moves: Tuple[Union[Move, Arc], ...]        # in the order the tool makes them
+    compensated: Tuple[Union[Move, Arc], ...]  # the G41/G42 path, drawn beside
+    tool_changes: Tuple[ToolChange, ...]
+    stock: Optional[Stock]
+    skipped: FrozenSet[int]                    # contour lines a cycle stepped past
 ```
 
-Collisions are not instructions; they are diagnostics.
+Collisions are not instructions; they are diagnostics, and stay on the
+parser. So does the modal state per block, which the position display shows
+as the control writes it (G00, M03): dialect.
+
+Planned at first and left out until something needs them (2026-11-21): a
+feed and feed mode on every move, a thread pass with its lead, spindle
+events, the offset number of a tool change. The parser does not follow which
+F a cycle's moves run at -- G71's own F for the roughing, the contour's for
+G70 -- and a wrong number is worse than none. They come with the cycle time,
+together with the tests that settle those rules.
 
 ## Steps
 
@@ -280,6 +285,15 @@ along, as a rule.
 
 Done when: `tests/test_reference.py` passes without one changed number; the
 sample programs look the same (checked by eye, as before).
+
+In three steps, each with every test green:
+1. The parser records the IR and derives `paths` from it (`ir.as_paths`);
+   nothing that reads `paths` changes. Done 2026-11-21: all 960 tests ran
+   unchanged; `tests/test_ir.py` checks what holds for every program (the
+   tool never jumps, an arc runs on its circle, nothing in it is a G-code).
+2. The readers that are not the plotter read the IR: the lint engine, the
+   stock model, the main window's playback steps.
+3. The plotter reads the IR, `paths` and `as_paths` go.
 
 ### Later
 

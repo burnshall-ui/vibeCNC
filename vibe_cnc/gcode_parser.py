@@ -4,9 +4,11 @@
 # without PyQt6 or matplotlib present.
 import re
 import math
+from dataclasses import replace
 from typing import List
 
 from .arc_geometry import sample_arc
+from .ir import Arc, Move, Stock, ToolChange, Toolpath, as_paths
 from .tool_data import nose_direction_of, nose_offset
 
 # G-codes whose X/Z/U/W/R words are dwell times, offsets or cycle parameters
@@ -147,37 +149,25 @@ class GCodeParser:
         self.tnr = 0.0      # Corner radius (mm)
         self.nose_direction = 0  # Imaginary tool nose position, Fanuc tip number 0-9
         self.warnings: List[dict] = []  # Geometry the parser could not make sense of
-        self.paths = {
-            'rapid': [],       # G00 (gray dashed)
-            'cut': [],         # G01 (green solid)
-            # What a G70 cuts. Its own kind rather than 'cut': the finishing
-            # run lies within a fraction of a millimetre of the roughed
-            # contour, so in the same colour it adds nothing to the picture.
-            'finish': [],      # G70 finishing cycle (cyan solid)
-            # What a thread cycle cuts, G92 and G76 alike. Its own kind for the
-            # reason G70 has one: every pass of a thread is a straight line
-            # along Z at its own depth, which is what turning looks like, so in
-            # the colour of an ordinary cut a thread reads as turning.
-            'thread': [],      # thread passes (yellow solid)
-            'arc': [],         # G02/G03 (green arc)
-            'tool_changes': [], # Tool changes
-            'collisions': [],   # Collisions (red)
-            'comp_cut': [],     # compensated path (G41/G42), yellow
-            'comp_arc': [],     # compensated arcs (G41/G42), yellow
-            'stock': None,      # blank from a (STOCK D.. L..) comment, or None
-            # What was recorded, in the order it happened: (list, index, line).
-            # The lists above lose the order across kinds, and a cycle makes
-            # dozens of moves under one line -- this is how a playback can show
-            # them one after another instead of all at once.
-            'order': [],
-            # Lines that describe a contour for a roughing cycle rather than
-            # move the tool. The cycle has already cut them, so a playback
-            # continues after them, the way the control does.
-            'skipped': frozenset(),
-            # The modal state after each block the program runs, by line: see
-            # _modal(). For the position display, not for drawing.
-            'modal': {},
-        }
+        # What the program does to the tool, recorded as the blocks are read
+        # and typed at the end (ir.py): straight moves and arcs in the order
+        # they happen, the compensated path beside them, the tool changes.
+        self._moves = []
+        self._compensated = []
+        self._tool_changes = []
+        # Chuck collisions: findings about the moves, not moves, so not in the
+        # IR. A straight move that collides is filed itself; for an arc it is
+        # the sampled span that enters the chuck, as [start, end, line]. The
+        # lint engine reports them.
+        self.collisions = []
+        # The modal state after each block the program runs, by line: see
+        # _modal(). For the position display, not for drawing -- and dialect,
+        # G00 and M03 as the control shows them, so not in the IR either.
+        self.modal = {}
+        self.toolpath = Toolpath()
+        # The old dict of lists, derived from the above (ir.as_paths) for as
+        # long as anything reads it.
+        self.paths = as_paths(self.toolpath, self.collisions, self.modal)
 
     def parse(self, gcode: str) -> dict:
         """Parses G-code and extracts toolpaths"""
@@ -192,24 +182,28 @@ class GCodeParser:
         self._block_lines = self._index_block_lines(lines)
         self._blocks = {number: found[0] for number, found in self._block_lines.items()}
         self._skip = set()
-        self.paths['stock'] = self._read_stock(gcode)
+        stock = self._read_stock(gcode)
 
         for line_num, line in enumerate(lines, 1):
             if line_num in self._skip:
                 continue
             self._parse_line(line, line_num)
-            self.paths['modal'][line_num] = self._modal()
+            self.modal[line_num] = self._modal()
             end = PROGRAM_END.search(self._code_of(line))
             if end:
                 code = f"M{int(end.group(1)):02d}"
                 self.program_end = {'line': line_num, 'code': code, 'x': self.x, 'z': self.z}
                 self._warn_code_after_end(lines, line_num, code)
                 break
-        self.paths['skipped'] = frozenset(self._skip)
 
         # Post-processing: intersect corners (Lookahead Corner Handling)
         self._intersect_compensated_corners()
 
+        self.toolpath = Toolpath(moves=tuple(self._moves),
+                                 compensated=tuple(self._compensated),
+                                 tool_changes=tuple(self._tool_changes),
+                                 stock=stock, skipped=frozenset(self._skip))
+        self.paths = as_paths(self.toolpath, self.collisions, self.modal)
         return self.paths
 
     @staticmethod
@@ -327,12 +321,7 @@ class GCodeParser:
         t_match = re.search(r'T(\d+)', line, re.IGNORECASE)
         if t_match:
             self.tool = int(t_match.group(1)) // 100  # T0101 -> T1
-            self.paths['tool_changes'].append({
-                'x': self.x,
-                'z': self.z,
-                'tool': self.tool,
-                'line': line_num
-            })
+            self._tool_changes.append(ToolChange(line_num, self.tool, (self.x, self.z)))
             # Load corner radius from cached tools
             tool_info = self.tool_items.get(self.tool, {})
             self.tnr = float(tool_info.get('insert_radius_mm', 0.0) or 0.0)
@@ -438,10 +427,10 @@ class GCodeParser:
             # them would put a dot on the plot and a zero-length leg in any
             # length the paths are later summed for.
             return segment
+        move = Move(line_num, start, end, kind)
+        self._moves.append(move)
         if self._hits_chuck(*start, *end):
-            self.paths['collisions'].append(segment)
-        self.paths[kind].append(segment)
-        self.paths['order'].append((kind, len(self.paths[kind]) - 1, line_num))
+            self.collisions.append(move)
         return segment
 
     def _add_arc(self, new_x, new_z, i_match, k_match, r_match, line_num):
@@ -477,12 +466,12 @@ class GCodeParser:
             'cw': clockwise,
             'line': line_num
         }
-        self.paths['arc'].append(arc_data)
-        self.paths['order'].append(('arc', len(self.paths['arc']) - 1, line_num))
+        self._moves.append(Arc(line_num, arc_data['start'], arc_data['end'],
+                               arc_data['center'], radius, clockwise))
 
         hit = self._arc_collision_span(arc_data)
         if hit is not None:
-            self.paths['collisions'].append([hit[0], hit[1], line_num])
+            self.collisions.append([hit[0], hit[1], line_num])
 
         if self._compensating():
             self._add_compensated_arc(arc_data, cr, cz, radius, clockwise, line_num)
@@ -510,8 +499,7 @@ class GCodeParser:
             if diameter is None or length is None or diameter <= 0 or length <= 0:
                 continue
             front = GCodeParser._word(words, 'Z')
-            return {'diameter': diameter, 'length': length,
-                    'z_front': 0.0 if front is None else front}
+            return Stock(diameter, length, 0.0 if front is None else front)
         return None
 
     # --- Canned cycles ----------------------------------------------------
@@ -866,10 +854,11 @@ class GCodeParser:
         # pass stopped against it after a tenth of a millimetre.
         points = []
         for offset in range(start_line, end_line + 1):
-            seen = len(reader.paths['arc'])
+            seen = len(reader._moves)
             reader._parse_line(self._lines[offset - 1], offset)
-            for arc in reader.paths['arc'][seen:]:
-                points.extend(reader._sample_arc(arc)[1:])
+            for arc in reader._moves[seen:]:
+                if isinstance(arc, Arc):
+                    points.extend(reader._sample_arc(arc)[1:])
             if not points or (reader.x, reader.z) != points[-1]:
                 points.append((reader.x, reader.z))
 
@@ -1336,9 +1325,8 @@ class GCodeParser:
         offr = side * nr * self.tnr - nose_r
         offz = side * nz * self.tnr - nose_z
 
-        self.paths['comp_cut'].append([((r1 + offr) * 2.0, z1 + offz),
-                                       ((r2 + offr) * 2.0, z2 + offz),
-                                       line_num])
+        self._compensated.append(Move(line_num, ((r1 + offr) * 2.0, z1 + offz),
+                                      ((r2 + offr) * 2.0, z2 + offz), 'comp'))
 
     def _add_compensated_arc(self, arc_data, cr, cz, radius, clockwise, line_num):
         """Compensated path for one arc, concentric with the programmed one.
@@ -1374,14 +1362,9 @@ class GCodeParser:
             moved.append(((cr + ur / distance * comp_radius - nose_r) * 2.0,
                           cz + uz / distance * comp_radius - nose_z))
 
-        self.paths['comp_arc'].append({
-            'start': moved[0],
-            'end': moved[1],
-            'center': ((cr - nose_r) * 2.0, cz - nose_z),
-            'radius': comp_radius,
-            'cw': clockwise,
-            'line': line_num
-        })
+        self._compensated.append(Arc(line_num, moved[0], moved[1],
+                                     ((cr - nose_r) * 2.0, cz - nose_z),
+                                     comp_radius, clockwise, 'comp'))
 
     def _center_from_r(self, r1, z1, r2, z2, r_word, clockwise, line_num):
         """Arc centre from an R word, in radius space.
@@ -1482,16 +1465,15 @@ class GCodeParser:
 
     def _intersect_compensated_corners(self):
         """Intersects corners of compensated paths (Lookahead Corner Handling)"""
-        if len(self.paths['comp_cut']) < 2:
-            return
+        # Consecutive straight moves of the compensated path; an arc between
+        # two of them leaves them apart, which the distance check catches.
+        straight = [i for i, move in enumerate(self._compensated) if isinstance(move, Move)]
+        for a, b in zip(straight, straight[1:]):
+            seg1 = self._compensated[a]
+            seg2 = self._compensated[b]
 
-        # Iterate through consecutive segments
-        for i in range(len(self.paths['comp_cut']) - 1):
-            seg1 = self.paths['comp_cut'][i]
-            seg2 = self.paths['comp_cut'][i + 1]
-
-            (x1, z1), (x2, z2), line1 = seg1
-            (x3, z3), (x4, z4), line2 = seg2
+            (x1, z1), (x2, z2) = seg1.start, seg1.end
+            (x3, z3), (x4, z4) = seg2.start, seg2.end
 
             # Check if segments are connected (end point of seg1 near start point of seg2)
             dist = math.hypot(x2 - x3, z2 - z3)
@@ -1504,8 +1486,8 @@ class GCodeParser:
             if intersection is not None:
                 ix, iz = intersection
                 # Update end point of seg1 and start point of seg2
-                self.paths['comp_cut'][i] = [(x1, z1), (ix, iz), line1]
-                self.paths['comp_cut'][i + 1] = [(ix, iz), (x4, z4), line2]
+                self._compensated[a] = replace(seg1, end=(ix, iz))
+                self._compensated[b] = replace(seg2, start=(ix, iz))
 
     def _line_intersection(self, x1, z1, x2, z2, x3, z3, x4, z4):
         """

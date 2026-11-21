@@ -5,10 +5,20 @@
 # interpreter, like the parser and the lint engine. Whether an operator sees the
 # programmed arc or its complement is not a cosmetic question, so it belongs in
 # the fast CI job rather than behind a Qt import.
+#
+# An arc is an ir.Arc, or the dict the parser used to hand out (start, end,
+# center, radius, cw) for as long as anything still passes one.
 import math
 
 
-def arc_thetas(arc: dict) -> tuple:
+def _arc(arc) -> tuple:
+    """(start, end, centre, radius, clockwise) of an ir.Arc or the old dict."""
+    if isinstance(arc, dict):
+        return arc['start'], arc['end'], arc['center'], arc['radius'], arc['cw']
+    return arc.start, arc.end, arc.centre, arc.radius, arc.clockwise
+
+
+def arc_thetas(arc) -> tuple:
     """Returns (theta1, theta2) for matplotlib from one parsed G02/G03 arc.
 
     matplotlib's Arc always sweeps counter-clockwise from theta1 to theta2, and
@@ -23,9 +33,7 @@ def arc_thetas(arc: dict) -> tuple:
 
     Angles are computed in radius space because X values are diameters.
     """
-    cx, cz = arc['center']
-    x1, z1 = arc['start']
-    x2, z2 = arc['end']
+    (x1, z1), (x2, z2), (cx, cz), _radius, clockwise = _arc(arc)
 
     cr = cx / 2.0
     angle1 = math.degrees(math.atan2(z1 - cz, x1 / 2.0 - cr))
@@ -46,12 +54,12 @@ def arc_thetas(arc: dict) -> tuple:
     # only ever sweeps counter-clockwise, wants its endpoints in that order.
     # Handing them over the other way round drew the complement: the quarter
     # circle of a shoulder fillet came out as the remaining three quarters.
-    if arc['cw']:      # G02
+    if clockwise:      # G02
         return angle1, angle2
     return angle2, angle1   # G03
 
 
-def arc_sweep(arc: dict) -> float:
+def arc_sweep(arc) -> float:
     """Degrees the arc covers, following matplotlib's own normalisation.
 
     Path.arc shifts theta2 into the turn above theta1 and, when the two are
@@ -65,7 +73,7 @@ def arc_sweep(arc: dict) -> float:
     return eta2 - theta1
 
 
-def sample_arc(arc: dict, steps: int) -> list:
+def sample_arc(arc, steps: int) -> list:
     """The arc as steps + 1 points (X, Z), both ends included, in travel order.
 
     X is a diameter, as everywhere in the parsed paths. arc_thetas hands back
@@ -76,14 +84,14 @@ def sample_arc(arc: dict, steps: int) -> list:
     """
     theta1, _theta2 = arc_thetas(arc)
     sweep = arc_sweep(arc)
-    cr, cz = arc['center'][0] / 2.0, arc['center'][1]
-    radius = arc['radius']
+    _start, _end, (cx, cz), radius, clockwise = _arc(arc)
+    cr = cx / 2.0
 
     points = []
     for step in range(steps + 1):
         angle = math.radians(theta1 + sweep * step / steps)
         points.append((2.0 * (cr + radius * math.cos(angle)),
                        cz + radius * math.sin(angle)))
-    if not arc['cw']:
+    if not clockwise:
         points.reverse()
     return points
