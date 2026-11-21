@@ -937,10 +937,7 @@ class Main(QMainWindow):
 
     def _modal_at(self, line_num: int):
         """The parser's modal state after a line, or the nearest one before it."""
-        paths = self.plotter.paths_cache
-        if not paths:
-            return None
-        modal = paths.get('modal', {})
+        modal = self.plotter.parser.modal
         for line in range(line_num, 0, -1):
             if line in modal:
                 return modal[line]
@@ -963,13 +960,13 @@ class Main(QMainWindow):
 
     def _on_program_parsed(self):
         """A program was drawn: the timeline gets its moves, each as long as it plays."""
-        paths = self.plotter.paths_cache
-        if not paths:
+        moves = self.plotter.parser.toolpath.moves
+        if not moves:
             self.timeline.set_moves([], [])
             return
         share = self.CYCLE_MOVE_MS / 200.0
-        weights = [share if self.plotter.steps_in_line(line) > 1 else 1.0
-                   for _kind, _index, line in paths['order']]
+        weights = [share if self.plotter.steps_in_line(move.line) > 1 else 1.0
+                   for move in moves]
         self.timeline.set_moves(weights, self.plotter.move_colours())
 
     def _set_sim_speed(self, speed: float):
@@ -984,10 +981,10 @@ class Main(QMainWindow):
         From a stopped simulation it starts one, held at that point; a running
         one carries on from there.
         """
-        paths = self.plotter.paths_cache
-        if not paths or not paths['order']:
+        moves = self.plotter.parser.toolpath.moves
+        if not moves:
             return
-        made = max(0, min(made, len(paths['order'])))
+        made = max(0, min(made, len(moves)))
         if self.sim_state == "STOPPED":
             self.sim_lines = [line.strip() for line in self.editor.toPlainText().split('\n')]
             self.sim_state = "PAUSED"
@@ -998,8 +995,8 @@ class Main(QMainWindow):
             self.plotter.set_live_max_line(0)
             line = 1
         else:
-            _kind, _index, line = paths['order'][made - 1]
-            step = sum(1 for _k, _i, other in paths['order'][:made] if other == line)
+            line = moves[made - 1].line
+            step = sum(1 for move in moves[:made] if move.line == line)
             if step < self.plotter.steps_in_line(line):
                 # Part way through a cycle: the next tick plays its next move.
                 self.sim_current_line, self.sim_move = line - 1, step

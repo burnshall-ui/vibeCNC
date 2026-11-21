@@ -35,6 +35,7 @@ import math
 from dataclasses import dataclass
 
 from .arc_geometry import sample_arc
+from .ir import Arc, Stock, Toolpath
 from .tool_data import NOSE_OFFSETS, nose_direction_of
 from .tool_shape import turning_tool
 
@@ -51,8 +52,9 @@ MAX_CELLS = 2000
 ARC_STEPS = 24
 # Tool types whose cut depends on a width or profile the table does not have.
 UNMODELLED_TYPES = ('groove', 'parting', 'thread')
-# The moves that cut. Rapids and thread passes do not, see above.
-CUTTING_KINDS = ('cut', 'finish', 'arc')
+# The moves that cut, by purpose; an arc is a cut. Rapids and thread passes
+# do not, see above.
+CUTTING_PURPOSES = ('cut', 'finish')
 
 
 @dataclass(frozen=True)
@@ -107,15 +109,15 @@ def body_for(tool) -> Body:
 class StockModel:
     """The blank, sliced along Z, and what is left of each slice.
 
-    Built from the parser's `stock` entry. Each cell keeps an inner and an
+    Built from the toolpath's Stock. Each cell keeps an inner and an
     outer radius; a cell whose outer radius is not above its inner one is
     empty. Cut it with `cut`, read it with `at` and `outline`.
     """
 
-    def __init__(self, stock: dict):
-        self.diameter = float(stock['diameter'])
-        length = float(stock['length'])
-        self.z_front = float(stock.get('z_front', 0.0))
+    def __init__(self, stock: Stock):
+        self.diameter = float(stock.diameter)
+        length = float(stock.length)
+        self.z_front = float(stock.z_front)
         self.z_back = self.z_front - length
         cells = max(1, min(MAX_CELLS, math.ceil(length / MIN_CELL)))
         self.cell = length / cells
@@ -269,7 +271,7 @@ def tool_at(line, changes):
 class StockPlayback:
     """The stock after the first n moves of a parsed program.
 
-    n counts entries of the parser's `order`, the moves as the control runs
+    n counts the toolpath's moves, the moves as the control runs
     them. A playback asks for n, n + 1, ... and gets the model brought forward
     a move at a time. Asking for fewer moves than last time starts again from
     the blank: a cut cannot be put back.
@@ -278,26 +280,22 @@ class StockPlayback:
     for another n.
     """
 
-    def __init__(self, paths: dict, tools: dict):
-        self.stock = paths.get('stock')
-        changes = sorted((change['line'], change['tool'])
-                         for change in paths.get('tool_changes', []))
-        self._moves = []
-        for kind, index, line in paths.get('order', []):
-            self._moves.append(self._move(paths, kind, index, line,
-                                          body_for(tools.get(tool_at(line, changes)))))
+    def __init__(self, toolpath: Toolpath, tools: dict):
+        self.stock = toolpath.stock
+        changes = sorted((change.line, change.tool) for change in toolpath.tool_changes)
+        self._moves = [self._move(move, body_for(tools.get(tool_at(move.line, changes))))
+                       for move in toolpath.moves]
         self._model = None
         self._applied = 0
 
     @staticmethod
-    def _move(paths, kind, index, line, body):
+    def _move(move, body):
         """(body, points) of one move, or None for a move that cuts nothing."""
-        if kind not in CUTTING_KINDS or body.kind == 'none':
+        if move.purpose not in CUTTING_PURPOSES or body.kind == 'none':
             return None
-        if kind == 'arc':
-            return body, sample_arc(paths['arc'][index], ARC_STEPS)
-        start, end, _line = paths[kind][index]
-        return body, [start, end]
+        if isinstance(move, Arc):
+            return body, sample_arc(move, ARC_STEPS)
+        return body, [move.start, move.end]
 
     def __len__(self):
         return len(self._moves)

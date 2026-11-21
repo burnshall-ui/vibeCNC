@@ -292,7 +292,9 @@ In three steps, each with every test green:
    unchanged; `tests/test_ir.py` checks what holds for every program (the
    tool never jumps, an arc runs on its circle, nothing in it is a G-code).
 2. The readers that are not the plotter read the IR: the lint engine, the
-   stock model, the main window's playback steps.
+   stock model, the main window's playback steps. Done 2026-11-21; only the
+   stock model's tests changed, in how they build the playback, not in what
+   they expect.
 3. The plotter reads the IR, `paths` and `as_paths` go.
 
 ### Later

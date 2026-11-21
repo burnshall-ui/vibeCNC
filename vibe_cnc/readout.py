@@ -4,7 +4,7 @@
 # The display beside the simulation reads like the control's position screen:
 # where the tool is, which tool, the spindle speed and the feed, and the modal
 # G- and M-codes in force. The modal state comes from the parser
-# (paths['modal']), the position from the simulation's tool point, so the
+# (parser.modal), the position from the simulation's tool point, so the
 # display and the picture can never tell two stories.
 #
 # Speeds and feeds are worked out the way the control commands them, not

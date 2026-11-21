@@ -3,6 +3,7 @@ from typing import List, Optional
 
 from .diagnostics import ERROR, INFO, WARNING, Diagnostic, Severity
 from .gcode_parser import PROGRAM_END
+from .ir import Arc, Move
 from .specs import load_specs
 
 
@@ -500,9 +501,6 @@ class LintEngine:
             return None, f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
         return parser, None
 
-    # What removes material, as the parser files it.
-    _CUTTING_KINDS = ("cut", "finish", "thread")
-
     def _retract_findings(self, parser, lines) -> List[Diagnostic]:
         """Before M30 (or M02) the tool stands clear of the part.
 
@@ -532,17 +530,22 @@ class LintEngine:
         end = parser.program_end
         if end is None or end["code"] == "M99":
             return []
-        paths = parser.paths
-        # (z, line) of every point a cut reaches: where each straight move
-        # ends, and every point of an arc after its first.
-        reached = [(segment[1][1], segment[2]) for kind in self._CUTTING_KINDS
-                   for segment in paths[kind]]
-        reached += [(z, arc["line"]) for arc in paths["arc"]
-                    for _x, z in parser._sample_arc(arc)[1:]]
+        toolpath = parser.toolpath
+        # (z, line) of every point a cut reaches -- every move but a rapid:
+        # where each straight move ends, and every point of an arc after its
+        # first. In the order the tool makes them, so a tie names the first.
+        reached = []
+        for move in toolpath.moves:
+            if move.purpose == "rapid":
+                continue
+            if isinstance(move, Arc):
+                reached += [(z, move.line) for _x, z in parser._sample_arc(move)[1:]]
+            else:
+                reached.append((move.end[1], move.line))
         if not reached:
             return []                   # nothing cut, nothing to stand clear of
-        stock = paths.get("stock")
-        face = stock["z_front"] if stock else 0.0
+        stock = toolpath.stock
+        face = stock.z_front if stock else 0.0
         cut_z, cut_line = max(reached, key=lambda point: point[0])
         front = max(face, cut_z)
         if end["z"] > front + 1e-9:
@@ -550,7 +553,7 @@ class LintEngine:
         # The reference return moves the tool off to the machine's home; the
         # parser does not follow it there, so it is read from the code: a
         # G28 or G30 after the last move drawn.
-        last_move = max((line for _kind, _index, line in paths["order"]), default=0)
+        last_move = max((move.line for move in toolpath.moves), default=0)
         if any(self._G28_G30.search(self._strip_comments(lines[i]))
                for i in range(last_move, end["line"])):
             return []
@@ -591,7 +594,8 @@ class LintEngine:
         where = (f"behind the chuck face at Z{face:g} and inside Ø{diameter:g}" if diameter
                  else f"behind the chuck face at Z{face:g} (no chuck diameter is set, so "
                       "every diameter there counts)")
-        lines = sorted({segment[2] for segment in parser.paths.get('collisions', [])})
+        lines = sorted({hit.line if isinstance(hit, Move) else hit[2]
+                        for hit in parser.collisions})
         return [self._f(line, ERROR, "CHUCK_COLLISION", f"The move runs into the chuck: {where}.",
                         hint="Keep the tool in front of the chuck face or outside the jaws; "
                              "if the chuck values are wrong, correct them in Settings → Machine.")

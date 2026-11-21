@@ -797,7 +797,7 @@ class GCodePlotterWidget(QWidget):
         # Parse G-Code
         self.paths_cache = self.parser.parse(self.pending_code)
         self._index_moves()
-        self._stock_playback = StockPlayback(self.paths_cache, self.parser.tool_items)
+        self._stock_playback = StockPlayback(self.parser.toolpath, self.parser.tool_items)
         self._changes = sorted((change['line'], change['tool'])
                                for change in self.paths_cache['tool_changes'])
         self._drill_lines = self._lines_drilled()

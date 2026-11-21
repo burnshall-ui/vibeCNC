@@ -13,6 +13,7 @@ import unittest
 
 from vibe_cnc.arc_geometry import sample_arc
 from vibe_cnc.gcode_parser import GCodeParser
+from vibe_cnc.ir import Stock
 from vibe_cnc.stock_model import (MAX_CELLS, NO_BODY, Body, StockModel,
                                   StockPlayback, body_for, tool_at)
 
@@ -70,12 +71,17 @@ TOOLS = {
 
 
 def blank(diameter=40.0, length=50.0, z_front=0.0):
-    return StockModel({'diameter': diameter, 'length': length, 'z_front': z_front})
+    return StockModel(Stock(diameter, length, z_front))
+
+
+def toolpath_of(code):
+    parser = GCodeParser()
+    parser.parse(code)
+    return parser.toolpath
 
 
 def played(code, count=None, tools=TOOLS):
-    paths = GCodeParser().parse(code)
-    return StockPlayback(paths, tools).at(count)
+    return StockPlayback(toolpath_of(code), tools).at(count)
 
 
 class BodyTests(unittest.TestCase):
@@ -299,8 +305,7 @@ class PlaybackTests(unittest.TestCase):
         self.assertIsNone(played("T0101\nG00 X36. Z2.\nG01 Z-20. F0.2"))
 
     def test_it_plays_the_moves_in_the_order_the_control_runs_them(self):
-        paths = GCodeParser().parse(self.PROGRAM)
-        playback = StockPlayback(paths, TOOLS)
+        playback = StockPlayback(toolpath_of(self.PROGRAM), TOOLS)
         # Moves: rapid, cut X36, rapid, rapid, rapid, cut X32.
         self.assertEqual(len(playback), 6)
 
@@ -310,7 +315,7 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(playback.at(6).at(-15.0), (0.0, 36.0))
 
     def test_going_back_starts_again_from_the_blank(self):
-        playback = StockPlayback(GCodeParser().parse(self.PROGRAM), TOOLS)
+        playback = StockPlayback(toolpath_of(self.PROGRAM), TOOLS)
         playback.at(6)
 
         self.assertEqual(playback.at(2).at(-5.0), (0.0, 36.0))
@@ -352,8 +357,8 @@ class SampleProgramTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.paths = GCodeParser().parse(WELLE)
-        cls.model = StockPlayback(cls.paths, TOOLS).at()
+        cls.toolpath = toolpath_of(WELLE)
+        cls.model = StockPlayback(cls.toolpath, TOOLS).at()
 
     def test_the_hole_is_the_drill(self):
         self.assertEqual(self.model.at(-10.0)[0], 8.2)
@@ -380,11 +385,10 @@ class SampleProgramTests(unittest.TestCase):
         # Up to and including the pass at X27, the fifth: X27 from the face to
         # where the passes stop short of the shoulder at Z-20, and X33 behind.
         # A pass runs along Z; the escape after it, at feed too, does not.
-        order = self.paths['order']
-        passes_of_g71 = [n for n, (kind, i, line) in enumerate(order)
-                         if kind == 'cut' and line == 21
-                         and self.paths['cut'][i][0][0] == self.paths['cut'][i][1][0]]
-        model = StockPlayback(self.paths, TOOLS).at(passes_of_g71[4] + 1)
+        passes_of_g71 = [n for n, move in enumerate(self.toolpath.moves)
+                         if move.purpose == 'cut' and move.line == 21
+                         and move.start[0] == move.end[0]]
+        model = StockPlayback(self.toolpath, TOOLS).at(passes_of_g71[4] + 1)
 
         self.assertEqual(model.at(-10.0)[1], 27.0)
         self.assertEqual(model.at(-27.5)[1], 33.0)
