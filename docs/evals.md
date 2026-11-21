@@ -67,5 +67,7 @@ program that cuts the wrong diameter can be lint clean.
 - Since the retract rule judges against the part's face, taking the retract
   out of a program that ends at a cycle's start point in front of the face is
   no fault any more, and the eval leaves those copies out: the sample programs
-  give 24 fault cases, not 28 (`no_retract` only in O0004, beside the part).
-  Results counted out of 28 per run do not compare with later ones.
+  give 25 fault cases, not 28: `no_retract` in O0004, which ends beside the
+  part, and in the demo O0001, which ends on its face without the retract it
+  got on 2026-11-21. Results counted out of 28 per run do not compare with
+  later ones.
