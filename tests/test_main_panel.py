@@ -599,7 +599,7 @@ class PlaybackPanelTests(PanelCase):
     def test_the_timeline_holds_one_stretch_per_move(self):
         win = self.cycle_window()
 
-        self.assertEqual(len(win.timeline.weights), len(win.plotter.paths_cache['order']))
+        self.assertEqual(len(win.timeline.weights), len(win.plotter.toolpath.moves))
 
     def test_seeking_from_a_stopped_simulation_holds_it_there(self):
         win = self.window()
@@ -617,8 +617,8 @@ class PlaybackPanelTests(PanelCase):
 
     def test_seeking_into_a_cycle_carries_on_with_its_next_move(self):
         win = self.cycle_window()
-        order = win.plotter.paths_cache['order']
-        first = next(i for i, (_k, _i, line) in enumerate(order) if line == 5)
+        moves = win.plotter.toolpath.moves
+        first = next(i for i, move in enumerate(moves) if move.line == 5)
 
         win._sim_seek(first + 3)    # three moves into the G71
 

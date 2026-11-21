@@ -149,9 +149,6 @@ class GCodePlotterWidget(QWidget):
         # program is parsed, and the chuck collisions it found.
         self.toolpath = None
         self._collisions = ()
-        # The old dict of lists, kept beside it for the tests that still read
-        # it (docs/PLAN.md, step D.3); nothing here does.
-        self.paths_cache = None
         self.highlight_artist = None  # Red marker for current line
         self._last_code_hash = None  # Hash of the last drawn code
         self._plot_drawn = False  # Flag: Plot was drawn
@@ -803,8 +800,7 @@ class GCodePlotterWidget(QWidget):
         self._plot_drawn = True
 
         # Parse G-Code
-        self.paths_cache = self.parser.parse(self.pending_code)
-        self.toolpath = self.parser.toolpath
+        self.toolpath = self.parser.parse(self.pending_code)
         self._collisions = tuple(self.parser.collisions)
         self._index_moves()
         self._stock_playback = StockPlayback(self.toolpath, self.parser.tool_items)

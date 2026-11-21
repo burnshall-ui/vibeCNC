@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.old_paths import paths_of
 from vibe_cnc import tool_data
 from vibe_cnc.gcode_parser import GCodeParser
 
@@ -132,7 +133,7 @@ class ParserReadsToolDataWithoutQtTests(unittest.TestCase):
             with patch.object(tool_data, "TOOLS_JSON", path):
                 tool_data.save_tools_json(PAYLOAD)
                 parser = GCodeParser(chuck_z=-100.0)
-                paths = parser.parse("T0101\nG42\nG01 X20. Z-5. F0.2")
+                paths = paths_of(parser, "T0101\nG42\nG01 X20. Z-5. F0.2")
 
         self.assertAlmostEqual(parser.tnr, 0.8)
         self.assertEqual(len(paths["comp_cut"]), 1)
@@ -145,7 +146,7 @@ class ParserReadsToolDataWithoutQtTests(unittest.TestCase):
             with patch.object(tool_data, "TOOLS_JSON", path):
                 tool_data.save_tools_json(payload)
                 parser = GCodeParser(chuck_z=-100.0)
-                parser.parse("T0101\nG42\nG01 X20. Z-5. F0.2")
+                paths_of(parser, "T0101\nG42\nG01 X20. Z-5. F0.2")
 
         self.assertEqual(parser.nose_direction, 3)
 
@@ -155,6 +156,6 @@ class ParserReadsToolDataWithoutQtTests(unittest.TestCase):
             with patch.object(tool_data, "TOOLS_JSON", path):
                 tool_data.save_tools_json(PAYLOAD)
                 parser = GCodeParser(chuck_z=-100.0)
-                parser.parse("T0101\nG42\nG01 X20. Z-5. F0.2")
+                paths_of(parser, "T0101\nG42\nG01 X20. Z-5. F0.2")
 
         self.assertEqual(parser.nose_direction, 0)

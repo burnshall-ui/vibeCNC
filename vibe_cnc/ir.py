@@ -3,7 +3,9 @@
 # The parser filed what it found in a dict of lists: segments as [start, end,
 # line], arcs as dicts, and a list of (kind, index, line) to say in which order
 # they came. Every reader had to know those shapes, and nothing checked them.
-# This is the same information as frozen dataclasses, see docs/PLAN.md, step D.
+# This is the same information as frozen dataclasses, see docs/PLAN.md, step D;
+# GCodeParser.parse() returns it. (The tests that were written against the old
+# shape get it from tests/old_paths.py.)
 #
 # X is always a diameter, in mm, as on the control. Nothing in here is a G-code
 # or an M-code -- those are the dialect, and the parser has read them already:
@@ -19,7 +21,7 @@
 #   wrong number would be worse than none. They come with whatever first
 #   needs them, a cycle time, and the tests that settle those rules.
 from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, List, Literal, Optional, Tuple, Union
+from typing import FrozenSet, Literal, Optional, Tuple, Union
 
 Point = Tuple[float, float]             # (x diameter, z)
 
@@ -81,55 +83,3 @@ class Toolpath:
     # tool: the cycle has cut them already, the control steps past them.
     skipped: FrozenSet[int] = field(default_factory=frozenset)
 
-
-# --- The old shape -------------------------------------------------------------
-#
-# What the parser returned before, derived from the above for as long as
-# anything still reads it. It goes when nothing does (docs/PLAN.md, step D).
-
-_KINDS = ("rapid", "cut", "finish", "thread")
-
-
-def _arc_dict(arc: Arc) -> dict:
-    return {'start': arc.start, 'end': arc.end, 'center': arc.centre,
-            'radius': arc.radius, 'cw': arc.clockwise, 'line': arc.line}
-
-
-def as_paths(toolpath: Toolpath, collisions: List[Union[Move, list]],
-             modal: Dict[int, dict]) -> dict:
-    """The dict of lists the parser used to fill: segments as [start, end,
-    line], arcs as dicts, and 'order' as (kind, index into that kind, line).
-
-    collisions and modal are not part of the IR. A collision is a Move of
-    the toolpath, or the [start, end, line] span of an arc; a Move comes back
-    as the very list its move is filed as, which the plotter relies on to show
-    the collision with its move."""
-    paths = {kind: [] for kind in _KINDS}
-    paths['arc'] = []
-    order = []
-    segment_of = {}
-    for move in toolpath.moves:
-        if isinstance(move, Arc):
-            paths['arc'].append(_arc_dict(move))
-            order.append(('arc', len(paths['arc']) - 1, move.line))
-        else:
-            segment = [move.start, move.end, move.line]
-            segment_of[id(move)] = segment
-            paths[move.purpose].append(segment)
-            order.append((move.purpose, len(paths[move.purpose]) - 1, move.line))
-    stock = toolpath.stock
-    paths.update({
-        'tool_changes': [{'x': change.at[0], 'z': change.at[1], 'tool': change.tool,
-                          'line': change.line} for change in toolpath.tool_changes],
-        'collisions': [segment_of[id(hit)] if isinstance(hit, Move) else hit
-                       for hit in collisions],
-        'comp_cut': [[move.start, move.end, move.line] for move in toolpath.compensated
-                     if isinstance(move, Move)],
-        'comp_arc': [_arc_dict(arc) for arc in toolpath.compensated if isinstance(arc, Arc)],
-        'stock': None if stock is None else {'diameter': stock.diameter, 'length': stock.length,
-                                             'z_front': stock.z_front},
-        'order': order,
-        'skipped': toolpath.skipped,
-        'modal': modal,
-    })
-    return paths

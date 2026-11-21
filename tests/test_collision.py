@@ -11,6 +11,7 @@ origin, which crosses the chuck itself and drowns out what is being tested.
 """
 import unittest
 
+from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
 
 CHUCK_Z = -45.0
@@ -84,28 +85,28 @@ class ArcCollisionTests(unittest.TestCase):
         # the face at Z-45, but the arc reaches Z-50. Clockwise is the half
         # that goes that way -- G03 over the same two points swings forward to
         # Z-30 instead, which is the test below.
-        paths = parser().parse("G00 X30. Z-40.\nG02 X70. Z-40. I10. K0.")
+        paths = paths_of(parser(), "G00 X30. Z-40.\nG02 X70. Z-40. I10. K0.")
 
         self.assertEqual(len(paths["arc"]), 1)
         self.assertEqual(len(paths["collisions"]), 1)
         self.assertEqual(paths["collisions"][0][2], 2)   # the arc's line
 
     def test_endpoints_alone_would_not_have_seen_it(self):
-        paths = parser().parse("G00 X30. Z-40.\nG02 X70. Z-40. I10. K0.")
+        paths = paths_of(parser(), "G00 X30. Z-40.\nG02 X70. Z-40. I10. K0.")
         arc = paths["arc"][0]
 
         for (_x, z) in (arc["start"], arc["end"]):
             self.assertGreater(z, CHUCK_Z)
 
     def test_arc_bulging_the_other_way_is_clear(self):
-        paths = parser().parse("G00 X30. Z-40.\nG03 X70. Z-40. I10. K0.")
+        paths = paths_of(parser(), "G00 X30. Z-40.\nG03 X70. Z-40. I10. K0.")
 
         self.assertEqual(len(paths["arc"]), 1)
         self.assertEqual(paths["collisions"], [])
 
     def test_arc_clear_of_the_jaw_diameter_is_not_reported(self):
         # Same shape, moved out to Ø600 where the jaws cannot reach.
-        paths = parser().parse("G00 X580. Z-40.\nG02 X620. Z-40. I10. K0.")
+        paths = paths_of(parser(), "G00 X580. Z-40.\nG02 X620. Z-40. I10. K0.")
 
         self.assertEqual(len(paths["arc"]), 1)
         self.assertEqual(paths["collisions"], [])
@@ -113,7 +114,7 @@ class ArcCollisionTests(unittest.TestCase):
 
 class ProgramLevelTests(unittest.TestCase):
     def test_a_program_that_stays_clear_reports_nothing(self):
-        paths = parser().parse("\n".join([
+        paths = paths_of(parser(), "\n".join([
             "G00 X300. Z10.",      # approach clear of the face
             "G00 X300. Z-60.",     # down the outside, past the jaws
             "G00 X250. Z-60.",     # still clear of Ø200
@@ -123,7 +124,7 @@ class ProgramLevelTests(unittest.TestCase):
         self.assertEqual(paths["collisions"], [])
 
     def test_the_offending_block_is_the_one_reported(self):
-        paths = parser().parse("\n".join([
+        paths = paths_of(parser(), "\n".join([
             "G00 X300. Z10.",
             "G00 X300. Z-60.",
             "G00 X100. Z-60.",     # into the jaws
@@ -138,7 +139,7 @@ class FullCircleCollisionTests(unittest.TestCase):
 
     def test_full_circle_reaching_into_the_jaws_is_caught(self):
         # Circle centred at Ø50/Z-20 with r10 reaches Z-30, behind a face at Z-25.
-        paths = GCodeParser(chuck_z=-25.0, chuck_diameter=CHUCK_DIAMETER).parse(
+        paths = paths_of(GCodeParser(chuck_z=-25.0, chuck_diameter=CHUCK_DIAMETER), 
             "G00 X50. Z-10.\nG02 I0. K-10.")
 
         self.assertEqual(len(paths["arc"]), 1)
@@ -146,7 +147,7 @@ class FullCircleCollisionTests(unittest.TestCase):
         self.assertEqual(paths["collisions"][0][2], 2)
 
     def test_the_recorded_span_is_inside_the_chuck_not_a_point(self):
-        paths = GCodeParser(chuck_z=-25.0, chuck_diameter=CHUCK_DIAMETER).parse(
+        paths = paths_of(GCodeParser(chuck_z=-25.0, chuck_diameter=CHUCK_DIAMETER), 
             "G00 X50. Z-10.\nG02 I0. K-10.")
         (x1, z1), (x2, z2), _line = paths["collisions"][0]
 
@@ -154,7 +155,7 @@ class FullCircleCollisionTests(unittest.TestCase):
         self.assertLess(min(z1, z2), -25.0)
 
     def test_full_circle_clear_of_the_face_is_not_reported(self):
-        paths = GCodeParser(chuck_z=-45.0, chuck_diameter=CHUCK_DIAMETER).parse(
+        paths = paths_of(GCodeParser(chuck_z=-45.0, chuck_diameter=CHUCK_DIAMETER), 
             "G00 X50. Z-10.\nG02 I0. K-10.")
 
         self.assertEqual(len(paths["arc"]), 1)

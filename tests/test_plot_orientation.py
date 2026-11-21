@@ -18,8 +18,10 @@ import matplotlib.patches as patches
 import matplotlib.lines as lines
 from matplotlib.colors import to_hex
 
+from tests.old_paths import paths_of
 from vibe_cnc.arc_geometry import arc_sweep
 from vibe_cnc.gcode_parser import GCodeParser
+from vibe_cnc.ir import Arc
 from vibe_cnc.gcode_plotter import GHOST_ALPHA, PATH_COLOURS, GCodePlotterWidget
 
 COLORS = {'CRT_GREEN': '#6CFF6C', 'FANUC_YELLOW': '#FFC800', 'CYAN': '#56D6FF',
@@ -59,7 +61,7 @@ class PlotOrientationTests(unittest.TestCase):
 
     def test_arcs_land_on_their_programmed_endpoints(self):
         widget = self.plotter(ARCS)
-        machine = GCodeParser(chuck_z=-1000.0).parse(ARCS)["arc"]
+        machine = paths_of(GCodeParser(chuck_z=-1000.0), ARCS)["arc"]
         drawn = [p for p in widget.ax.patches if isinstance(p, patches.Arc)]
 
         self.assertEqual(len(drawn), len(machine))
@@ -74,7 +76,8 @@ class PlotOrientationTests(unittest.TestCase):
 
     def test_arcs_keep_the_span_they_have_in_machine_space(self):
         widget = self.plotter(ARCS)
-        machine = GCodeParser(chuck_z=-1000.0).parse(ARCS)["arc"]
+        machine = [move for move in GCodeParser(chuck_z=-1000.0).parse(ARCS).moves
+                   if isinstance(move, Arc)]
         drawn = [p for p in widget.ax.patches if isinstance(p, patches.Arc)]
 
         for arc, patch in zip(machine, drawn):
@@ -690,7 +693,7 @@ class PlotPlaybackTests(unittest.TestCase):
 
         # Every move after line 1's, as one segment each: the cycle has no arcs.
         ahead = sum(len(c.get_segments()) for c in self.faint(widget))
-        self.assertEqual(ahead, len(widget.paths_cache['order']) - widget.steps_in_line(1))
+        self.assertEqual(ahead, len(widget.toolpath.moves) - widget.steps_in_line(1))
 
     def test_outside_a_playback_nothing_is_faint(self):
         self.assertEqual(self.faint(self.plotter()), [])

@@ -13,7 +13,7 @@ import unittest
 
 from vibe_cnc.arc_geometry import sample_arc
 from vibe_cnc.gcode_parser import GCodeParser
-from vibe_cnc.ir import Stock
+from vibe_cnc.ir import Arc, Stock
 from vibe_cnc.stock_model import (MAX_CELLS, NO_BODY, Body, StockModel,
                                   StockPlayback, body_for, tool_at)
 
@@ -400,7 +400,7 @@ class SampleArcTests(unittest.TestCase):
         for code, start, end in (("G00 X20. Z-18.\nG02 X24. Z-20. R2.", (20, -18), (24, -20)),
                                  ("G00 X24. Z-20.\nG03 X20. Z-18. R2.", (24, -20), (20, -18))):
             with self.subTest(code=code):
-                arc = GCodeParser().parse(code)['arc'][0]
+                arc = next(m for m in toolpath_of(code).moves if isinstance(m, Arc))
                 points = sample_arc(arc, 8)
                 self.assertEqual(len(points), 9)
                 self.assertAlmostEqual(points[0][0], start[0])

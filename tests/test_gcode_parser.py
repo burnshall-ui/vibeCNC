@@ -2,6 +2,7 @@ import math
 import os
 import unittest
 
+from tests.old_paths import paths_of
 from vibe_cnc.arc_geometry import arc_sweep
 from vibe_cnc.gcode_parser import GCodeParser
 
@@ -16,7 +17,7 @@ class GCodeParserCommentTests(unittest.TestCase):
     def test_semicolon_comment_lines_are_ignored(self):
         parser = GCodeParser()
 
-        paths = parser.parse("   ; G01 X10 Z-2")
+        paths = paths_of(parser, "   ; G01 X10 Z-2")
 
         self.assertEqual(paths["rapid"], [])
         self.assertEqual(paths["cut"], [])
@@ -25,7 +26,7 @@ class GCodeParserCommentTests(unittest.TestCase):
     def test_inline_semicolon_comments_do_not_change_mode_or_axes(self):
         parser = GCodeParser()
 
-        paths = parser.parse("G00 X20 ; G01 X40 Z-2")
+        paths = paths_of(parser, "G00 X20 ; G01 X40 Z-2")
 
         self.assertEqual(paths["rapid"], [[(0.0, 0.0), (20.0, 0.0), 1]])
         self.assertEqual(paths["cut"], [])
@@ -50,7 +51,7 @@ class GCodeParserCycleTests(unittest.TestCase):
     def test_contour_between_p_and_q_reaches_the_paths(self):
         parser = GCodeParser(chuck_z=-100.0)
 
-        paths = parser.parse(self.ROUGHING)
+        paths = paths_of(parser, self.ROUGHING)
 
         # VC-01 asked only that the contour stop vanishing, and counted the
         # four blocks as moves. VC-13 expands the cycle instead, so they are a
@@ -62,7 +63,7 @@ class GCodeParserCycleTests(unittest.TestCase):
     def test_mode_never_becomes_a_cycle(self):
         parser = GCodeParser(chuck_z=-100.0)
 
-        parser.parse(self.ROUGHING)
+        paths_of(parser, self.ROUGHING)
 
         self.assertNotEqual(parser.mode, "G71")
         self.assertIn(parser.mode, ("G00", "G01", "G02", "G03"))
@@ -71,7 +72,7 @@ class GCodeParserCycleTests(unittest.TestCase):
     def test_cycle_parameters_are_not_a_movement(self):
         parser = GCodeParser(chuck_z=-100.0)
 
-        paths = parser.parse("G00 X52. Z0.\nG71 U1.0 R0.5\nG71 P100 Q200 U0.3 W0.1 F0.25")
+        paths = paths_of(parser, "G00 X52. Z0.\nG71 U1.0 R0.5\nG71 P100 Q200 U0.3 W0.1 F0.25")
 
         # Only the G00 approach may appear; the U/W of the cycle are allowances.
         self.assertEqual(paths["rapid"], [[(0.0, 0.0), (52.0, 0.0), 1]])
@@ -81,7 +82,7 @@ class GCodeParserCycleTests(unittest.TestCase):
     def test_g72_is_also_a_cycle(self):
         parser = GCodeParser(chuck_z=-100.0)
 
-        parser.parse("G01 X20. Z0.\nG72 W1.0 R0.5\nG72 P100 Q200 U0.3 W0.1 F0.25")
+        paths_of(parser, "G01 X20. Z0.\nG72 W1.0 R0.5\nG72 P100 Q200 U0.3 W0.1 F0.25")
 
         self.assertEqual(parser.mode, "G01")
         self.assertEqual(parser.cycle, "G72")
@@ -95,8 +96,8 @@ class GCodeParserRadiusWordTests(unittest.TestCase):
         # (Ø40, Z-5) curves around a centre at (Ø40, Z0), the fillet at the
         # foot of a shoulder. I0. K-5. is the other candidate circle, which
         # G02 would traverse the long way round -- see the R-sign tests below.
-        ik = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. I5. K0.")
-        r = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. R5.")
+        ik = paths_of(GCodeParser(), "G00 X30. Z0.\nG02 X40. Z-5. I5. K0.")
+        r = paths_of(GCodeParser(), "G00 X30. Z0.\nG02 X40. Z-5. R5.")
 
         self.assertEqual(len(r["arc"]), 1)
         self.assertAlmostEqual(r["arc"][0]["center"][0], ik["arc"][0]["center"][0], delta=1e-6)
@@ -106,7 +107,7 @@ class GCodeParserRadiusWordTests(unittest.TestCase):
     def test_endpoints_lie_on_the_computed_circle(self):
         import math
 
-        paths = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. R5.")
+        paths = paths_of(GCodeParser(), "G00 X30. Z0.\nG02 X40. Z-5. R5.")
         arc = paths["arc"][0]
         cr, cz = arc["center"][0] / 2.0, arc["center"][1]
 
@@ -117,23 +118,23 @@ class GCodeParserRadiusWordTests(unittest.TestCase):
         # Asserted on the swept angle rather than on a centre coordinate: the
         # sign of R is defined as "180 degrees or less" against "more than
         # that", and the centre only follows from it.
-        minor = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. R5.")["arc"][0]
-        major = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. R-5.")["arc"][0]
+        minor = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. R5.").moves[-1]
+        major = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. R-5.").moves[-1]
 
         self.assertAlmostEqual(arc_sweep(minor), 90.0, delta=1e-6)
         self.assertAlmostEqual(arc_sweep(major), 270.0, delta=1e-6)
-        self.assertAlmostEqual(major["center"][0], 30.0, delta=1e-6)
-        self.assertAlmostEqual(major["center"][1], -5.0, delta=1e-6)
+        self.assertAlmostEqual(major.centre[0], 30.0, delta=1e-6)
+        self.assertAlmostEqual(major.centre[1], -5.0, delta=1e-6)
 
     def test_ik_wins_over_r(self):
-        both = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. I0. K-5. R99.")["arc"][0]
+        both = paths_of(GCodeParser(), "G00 X30. Z0.\nG02 X40. Z-5. I0. K-5. R99.")["arc"][0]
 
         self.assertAlmostEqual(both["radius"], 5.0, delta=1e-6)
 
     def test_impossible_radius_is_reported_not_silently_drawn(self):
         parser = GCodeParser()
 
-        paths = parser.parse("G00 X30. Z0.\nG02 X40. Z-5. R1.")
+        paths = paths_of(parser, "G00 X30. Z0.\nG02 X40. Z-5. R1.")
 
         self.assertEqual(paths["arc"], [])
         self.assertEqual([w["code"] for w in parser.warnings], ["ARC_R_TOO_SMALL"])
@@ -141,7 +142,7 @@ class GCodeParserRadiusWordTests(unittest.TestCase):
     def test_arc_without_centre_is_reported(self):
         parser = GCodeParser()
 
-        paths = parser.parse("G00 X30. Z0.\nG02 X40. Z-5.")
+        paths = paths_of(parser, "G00 X30. Z0.\nG02 X40. Z-5.")
 
         self.assertEqual(paths["arc"], [])
         self.assertEqual([w["code"] for w in parser.warnings], ["ARC_NO_CENTER"])
@@ -153,7 +154,7 @@ class GCodeParserIncrementalWordTests(unittest.TestCase):
     def test_w_moves_along_z(self):
         parser = GCodeParser(chuck_z=-100.0)
 
-        parser.parse("G00 X50. Z0.\nG01 W-20.")
+        paths_of(parser, "G00 X50. Z0.\nG01 W-20.")
 
         self.assertAlmostEqual(parser.x, 50.0)
         self.assertAlmostEqual(parser.z, -20.0)
@@ -161,7 +162,7 @@ class GCodeParserIncrementalWordTests(unittest.TestCase):
     def test_u_is_a_diameter_increment(self):
         parser = GCodeParser(chuck_z=-100.0)
 
-        parser.parse("G00 X50. Z0.\nG01 U-4. W-10.")
+        paths_of(parser, "G00 X50. Z0.\nG01 U-4. W-10.")
 
         self.assertAlmostEqual(parser.x, 46.0)
         self.assertAlmostEqual(parser.z, -10.0)
@@ -169,7 +170,7 @@ class GCodeParserIncrementalWordTests(unittest.TestCase):
     def test_absolute_and_incremental_mix_in_one_block(self):
         parser = GCodeParser(chuck_z=-100.0)
 
-        paths = parser.parse("G00 X50. Z0.\nG01 X30. W-5.")
+        paths = paths_of(parser, "G00 X50. Z0.\nG01 X30. W-5.")
 
         self.assertEqual(paths["cut"], [[(50.0, 0.0), (30.0, -5.0), 2]])
 
@@ -180,7 +181,7 @@ class GCodeParserNonMotionTests(unittest.TestCase):
     def test_dwell_does_not_move_the_tool(self):
         parser = GCodeParser()
 
-        paths = parser.parse("G00 X50. Z0.\nG04 X1.0")
+        paths = paths_of(parser, "G00 X50. Z0.\nG04 X1.0")
 
         self.assertEqual(paths["cut"], [])
         self.assertEqual(len(paths["rapid"]), 1)
@@ -189,7 +190,7 @@ class GCodeParserNonMotionTests(unittest.TestCase):
     def test_g50_s_is_a_speed_limit_not_a_speed(self):
         parser = GCodeParser()
 
-        parser.parse("G50 S3000")
+        paths_of(parser, "G50 S3000")
 
         self.assertEqual(parser.s, 0)
         self.assertEqual(parser.s_max, 3000)
@@ -197,14 +198,14 @@ class GCodeParserNonMotionTests(unittest.TestCase):
     def test_g50_offset_does_not_move_the_tool(self):
         parser = GCodeParser()
 
-        paths = parser.parse("G50 X100. Z50.")
+        paths = paths_of(parser, "G50 X100. Z50.")
 
         self.assertEqual(all_segments(paths), [])
 
     def test_g28_reference_run_leaves_mode_alone(self):
         parser = GCodeParser()
 
-        paths = parser.parse("G01 X20. Z-5.\nG28 U0 W0")
+        paths = paths_of(parser, "G01 X20. Z-5.\nG28 U0 W0")
 
         self.assertEqual(parser.mode, "G01")
         self.assertEqual(len(paths["cut"]), 1)
@@ -216,7 +217,7 @@ class GCodeParserFullCircleTests(unittest.TestCase):
     def test_full_circle_produces_an_arc(self):
         parser = GCodeParser(chuck_z=-1000.0)
 
-        paths = parser.parse("G00 X50. Z-10.\nG02 I0. K-10.")
+        paths = paths_of(parser, "G00 X50. Z-10.\nG02 I0. K-10.")
 
         self.assertEqual(len(paths["arc"]), 1)
         arc = paths["arc"][0]
@@ -227,13 +228,13 @@ class GCodeParserFullCircleTests(unittest.TestCase):
     def test_full_circle_leaves_the_position_alone(self):
         parser = GCodeParser(chuck_z=-1000.0)
 
-        parser.parse("G00 X50. Z-10.\nG02 I0. K-10.")
+        paths_of(parser, "G00 X50. Z-10.\nG02 I0. K-10.")
 
         self.assertAlmostEqual(parser.x, 50.0)
         self.assertAlmostEqual(parser.z, -10.0)
 
     def test_counter_clockwise_full_circle_too(self):
-        paths = GCodeParser(chuck_z=-1000.0).parse("G00 X50. Z-10.\nG03 I0. K-10.")
+        paths = paths_of(GCodeParser(chuck_z=-1000.0), "G00 X50. Z-10.\nG03 I0. K-10.")
 
         self.assertEqual(len(paths["arc"]), 1)
         self.assertFalse(paths["arc"][0]["cw"])
@@ -242,7 +243,7 @@ class GCodeParserFullCircleTests(unittest.TestCase):
         # G01 to where the tool already is is not a move and not an arc.
         parser = GCodeParser(chuck_z=-1000.0)
 
-        paths = parser.parse("G01 X50. Z-10. F0.2\nG01 X50. Z-10.")
+        paths = paths_of(parser, "G01 X50. Z-10. F0.2\nG01 X50. Z-10.")
 
         self.assertEqual(len(paths["cut"]), 1)
         self.assertEqual(paths["arc"], [])
@@ -252,7 +253,7 @@ class GCodeParserFullCircleTests(unittest.TestCase):
         # a zero-length block could never pass.
         parser = GCodeParser(chuck_z=-1000.0)
 
-        paths = parser.parse("G00 X50. Z-10.\nG02 R5.")
+        paths = paths_of(parser, "G00 X50. Z-10.\nG02 R5.")
 
         self.assertEqual(paths["arc"], [])
         self.assertEqual([w["code"] for w in parser.warnings], ["ARC_R_ZERO_CHORD"])
@@ -282,21 +283,21 @@ class GCodeParserArcSideTests(unittest.TestCase):
         # face, counter-clockwise, R equal to half the diameter. Its centre is
         # on the axis. The mirrored side put it at (Ø20, Z0) and turned the
         # cap into the hollow that is left when you cut it away.
-        arc = GCodeParser().parse("G03 X20. Z-10. R10.")["arc"][0]
+        arc = paths_of(GCodeParser(), "G03 X20. Z-10. R10.")["arc"][0]
 
         self.assertAlmostEqual(arc["center"][0], 0.0, delta=1e-6)
         self.assertAlmostEqual(arc["center"][1], -10.0, delta=1e-6)
 
     def test_r_and_ik_agree_on_the_hemisphere_too(self):
-        r = GCodeParser().parse("G03 X20. Z-10. R10.")["arc"][0]
-        ik = GCodeParser().parse("G03 X20. Z-10. I0. K-10.")["arc"][0]
+        r = paths_of(GCodeParser(), "G03 X20. Z-10. R10.")["arc"][0]
+        ik = paths_of(GCodeParser(), "G03 X20. Z-10. I0. K-10.")["arc"][0]
 
         self.assertAlmostEqual(r["center"][0], ik["center"][0], delta=1e-6)
         self.assertAlmostEqual(r["center"][1], ik["center"][1], delta=1e-6)
 
     def test_the_centre_of_curvature_follows_the_direction_of_travel(self):
-        ccw = GCodeParser().parse("G00 X30. Z0.\nG03 X40. Z-5. R5.")["arc"][0]
-        cw = GCodeParser().parse("G00 X30. Z0.\nG02 X40. Z-5. R5.")["arc"][0]
+        ccw = paths_of(GCodeParser(), "G00 X30. Z0.\nG03 X40. Z-5. R5.")["arc"][0]
+        cw = paths_of(GCodeParser(), "G00 X30. Z0.\nG02 X40. Z-5. R5.")["arc"][0]
 
         self.assertGreater(self._side_of_centre(ccw), 0.0)   # left of travel
         self.assertLess(self._side_of_centre(cw), 0.0)        # right of it
@@ -321,7 +322,7 @@ class GCodeParserCompensationTests(unittest.TestCase):
         if nose_direction is not None:
             tool["nose_direction"] = nose_direction
         parser.tool_items = {1: tool}
-        return parser, parser.parse("T0101\n" + source)
+        return parser, paths_of(parser, "T0101\n" + source)
 
     def test_the_four_offset_directions(self):
         # Outside corner with the tool on the outside of it: the centre of the
@@ -417,7 +418,7 @@ class GCodeParserCompensationTests(unittest.TestCase):
                 parser = GCodeParser(chuck_z=-1000.0)
                 parser.tool_items = {1: {"insert_radius_mm": self.NOSE,
                                          "nose_direction": value}}
-                paths = parser.parse("T0101\n" + self.CORNER.format(comp="G42"))
+                paths = paths_of(parser, "T0101\n" + self.CORNER.format(comp="G42"))
 
                 self.assertEqual(parser.nose_direction, 0)
                 self.assertEqual(paths["comp_arc"][0]["center"],
@@ -450,7 +451,7 @@ class GCodeParserThreadCycleTests(unittest.TestCase):
 
     def _parse(self, source=None, chuck_z=-100.0):
         parser = GCodeParser(chuck_z=chuck_z)
-        return parser, parser.parse(self.THREAD if source is None else source)
+        return parser, paths_of(parser, self.THREAD if source is None else source)
 
     def test_every_block_cuts_one_pass_at_its_own_diameter(self):
         _parser, paths = self._parse()
@@ -542,7 +543,7 @@ class GCodeParserBoxCycleTests(unittest.TestCase):
 
     def moves(self, code):
         parser = GCodeParser()
-        paths = parser.parse(code)
+        paths = paths_of(parser, code)
         return parser, [(kind, paths[kind][index][:2]) for kind, index, _line in paths["order"]]
 
     def test_g90_is_rapid_in_cut_along_z_cut_out_and_rapid_back(self):
@@ -617,7 +618,7 @@ class GCodeParserProgramEndTests(unittest.TestCase):
 
     def test_nothing_after_m30_is_drawn(self):
         parser = GCodeParser(chuck_z=-100.0)
-        paths = parser.parse("G00 X40. Z5.\nM30\nG01 X20. Z-150. F0.2")
+        paths = paths_of(parser, "G00 X40. Z5.\nM30\nG01 X20. Z-150. F0.2")
 
         self.assertEqual(paths["cut"], [])
         self.assertEqual(paths["collisions"], [])
@@ -629,7 +630,7 @@ class GCodeParserProgramEndTests(unittest.TestCase):
         for ending in ("M30\n%", "M30\n\n", "M30\n(END)", "M30\n%\nG01 X1."):
             with self.subTest(ending=ending):
                 parser = GCodeParser()
-                parser.parse("G00 X40. Z5.\n" + ending)
+                paths_of(parser, "G00 X40. Z5.\n" + ending)
 
                 self.assertEqual(parser.warnings, [])
 
@@ -638,23 +639,23 @@ class GCodeParserProgramEndTests(unittest.TestCase):
                           ("M99", "M99")):
             with self.subTest(end=end):
                 parser = GCodeParser()
-                parser.parse(f"G00 X40. Z5.\n{end}\nG00 X60.")
+                paths_of(parser, f"G00 X40. Z5.\n{end}\nG00 X60.")
 
                 self.assertEqual(parser.program_end["code"], code)
-                self.assertEqual(parser.paths["rapid"], [[(0.0, 0.0), (40.0, 5.0), 1]])
+                self.assertEqual(paths_of(parser)["rapid"], [[(0.0, 0.0), (40.0, 5.0), 1]])
 
     def test_what_only_looks_like_an_end_is_none(self):
         for text in ("M300", "M20", "(M30)", "G00 X40. ; M30"):
             with self.subTest(text=text):
                 parser = GCodeParser()
-                parser.parse(f"{text}\nG00 X60.")
+                paths_of(parser, f"{text}\nG00 X60.")
 
                 self.assertIsNone(parser.program_end)
-                self.assertEqual(parser.paths["rapid"][-1][1][0], 60.0)    # drawn on
+                self.assertEqual(paths_of(parser)["rapid"][-1][1][0], 60.0)    # drawn on
 
     def test_a_move_on_the_m30_block_is_made_first(self):
         parser = GCodeParser()
-        parser.parse("G00 X100. Z100. M30")
+        paths_of(parser, "G00 X100. Z100. M30")
 
         self.assertEqual(parser.program_end["z"], 100.0)
 
@@ -676,7 +677,7 @@ class GCodeParserRoughingExpansionTests(unittest.TestCase):
 
     def _parse(self, source=None):
         parser = GCodeParser(chuck_z=-100.0)
-        return parser, parser.parse(self.ROUGHING if source is None else source)
+        return parser, paths_of(parser, self.ROUGHING if source is None else source)
 
     def _layers(self, paths):
         """Diameter of each roughing pass, in the order they are cut."""
@@ -821,7 +822,7 @@ class GCodeParserRoughingExpansionTests(unittest.TestCase):
     def test_the_cycle_is_checked_against_the_chuck(self):
         parser = GCodeParser(chuck_z=-20.0)
 
-        paths = parser.parse(self.ROUGHING)
+        paths = paths_of(parser, self.ROUGHING)
 
         self.assertTrue(paths["collisions"])
         for segment in paths["collisions"]:
@@ -832,7 +833,7 @@ class GCodeParserStockTests(unittest.TestCase):
     """The blank is stated in a comment, never inferred from the toolpath."""
 
     def stock(self, code):
-        return GCodeParser().parse(code)["stock"]
+        return paths_of(GCodeParser(), code)["stock"]
 
     def test_a_stock_comment_gives_diameter_and_length(self):
         self.assertEqual(self.stock("(STOCK D40 L50)\nG00 X10. Z2."),
@@ -868,7 +869,7 @@ class GCodeParserStockTests(unittest.TestCase):
         self.assertEqual((stock['diameter'], stock['length']), (30.0, 20.0))
 
     def test_the_comment_moves_nothing(self):
-        self.assertEqual(all_segments(GCodeParser().parse("(STOCK D40 L50 Z0.5)")), [])
+        self.assertEqual(all_segments(paths_of(GCodeParser(), "(STOCK D40 L50 Z0.5)")), [])
 
 
 class GCodeParserOrderTests(unittest.TestCase):
@@ -881,7 +882,7 @@ class GCodeParserOrderTests(unittest.TestCase):
     REFERENCE = os.path.join(os.path.dirname(__file__), "fixtures", "reference.nc")
 
     def test_moves_are_listed_in_program_order_across_kinds(self):
-        paths = GCodeParser().parse("\n".join([
+        paths = paths_of(GCodeParser(), "\n".join([
             "G00 X30. Z0.",
             "G01 X30. Z-5. F0.2",
             "G02 X40. Z-10. R5.",
@@ -893,7 +894,7 @@ class GCodeParserOrderTests(unittest.TestCase):
 
     def test_every_recorded_move_is_listed_once_under_its_own_line(self):
         with open(self.REFERENCE, "r", encoding="utf-8") as handle:
-            paths = GCodeParser(chuck_z=-45.0).parse(handle.read())
+            paths = paths_of(GCodeParser(chuck_z=-45.0), handle.read())
 
         for kind in ("rapid", "cut", "arc"):
             listed = [(index, line) for k, index, line in paths["order"] if k == kind]
@@ -902,7 +903,7 @@ class GCodeParserOrderTests(unittest.TestCase):
             self.assertEqual(listed, own, kind)
 
     def test_a_cycle_files_its_moves_under_the_cycle_line_in_order(self):
-        paths = GCodeParser(chuck_z=-100.0).parse(GCodeParserCycleTests.ROUGHING)
+        paths = paths_of(GCodeParser(chuck_z=-100.0), GCodeParserCycleTests.ROUGHING)
 
         in_cycle = [kind for kind, _index, line in paths["order"] if line == 4]
 
@@ -911,16 +912,16 @@ class GCodeParserOrderTests(unittest.TestCase):
         self.assertEqual(in_cycle[:2], ["rapid", "cut"])
 
     def test_the_contour_blocks_of_a_cycle_are_listed_as_skipped(self):
-        paths = GCodeParser(chuck_z=-100.0).parse(GCodeParserCycleTests.ROUGHING)
+        paths = paths_of(GCodeParser(chuck_z=-100.0), GCodeParserCycleTests.ROUGHING)
 
         self.assertEqual(paths["skipped"], frozenset({5, 6, 7, 8}))
 
     def test_a_program_without_a_cycle_skips_nothing(self):
-        self.assertEqual(GCodeParser().parse("G00 X10. Z2.")["skipped"], frozenset())
+        self.assertEqual(paths_of(GCodeParser(), "G00 X10. Z2.")["skipped"], frozenset())
 
     def test_a_cycle_that_cannot_be_expanded_skips_nothing(self):
         # Its contour blocks are then all there is to draw.
-        paths = GCodeParser().parse("G00 X52. Z2.\nG71 U1.0 R0.5\n"
+        paths = paths_of(GCodeParser(), "G00 X52. Z2.\nG71 U1.0 R0.5\n"
                                     "G71 P100 Q200 U0.3 W0.1 F0.25")
 
         self.assertEqual(paths["skipped"], frozenset())
@@ -936,7 +937,7 @@ class GCodeParserFinishingCycleTests(unittest.TestCase):
 
     def parse(self, code=None, chuck_z=-100.0):
         parser = GCodeParser(chuck_z=chuck_z)
-        paths = parser.parse(self.FINISHING if code is None else code)
+        paths = paths_of(parser, self.FINISHING if code is None else code)
         return parser, paths
 
     @staticmethod
@@ -1078,7 +1079,7 @@ class GCodeParserMultiPassThreadTests(unittest.TestCase):
 
     def parse(self, code=None, chuck_z=-100.0):
         parser = GCodeParser(chuck_z=chuck_z)
-        paths = parser.parse(self.SETUP + self.THREAD if code is None else code)
+        paths = paths_of(parser, self.SETUP + self.THREAD if code is None else code)
         return parser, paths
 
     @staticmethod
@@ -1328,7 +1329,7 @@ class GCodeParserGroovingTests(unittest.TestCase):
 
     def parse(self, code=None, chuck_z=-100.0):
         parser = GCodeParser(chuck_z=chuck_z)
-        paths = parser.parse(self.SINGLE if code is None else code)
+        paths = paths_of(parser, self.SINGLE if code is None else code)
         return parser, paths
 
     @staticmethod
@@ -1498,7 +1499,7 @@ class GCodeParserFaceGroovingTests(unittest.TestCase):
 
     def parse(self, code=None, chuck_z=-100.0):
         parser = GCodeParser(chuck_z=chuck_z)
-        paths = parser.parse(self.DRILL if code is None else code)
+        paths = paths_of(parser, self.DRILL if code is None else code)
         return parser, paths
 
     moves = staticmethod(GCodeParserGroovingTests.moves)
@@ -1614,7 +1615,7 @@ class GCodeParserPatternCycleTests(unittest.TestCase):
 
     def parse(self, code=None, chuck_z=-100.0):
         parser = GCodeParser(chuck_z=chuck_z)
-        paths = parser.parse(self.SETUP + self.CALL + self.CONTOUR if code is None else code)
+        paths = paths_of(parser, self.SETUP + self.CALL + self.CONTOUR if code is None else code)
         return parser, paths
 
     moves = staticmethod(GCodeParserGroovingTests.moves)
@@ -1756,7 +1757,7 @@ class GCodeParserContourWarningTests(unittest.TestCase):
 
     def warnings(self, code):
         parser = GCodeParser(chuck_z=-100.0)
-        parser.parse(code)
+        paths_of(parser, code)
         return parser.warnings
 
     def test_an_impossible_arc_in_the_contour_is_reported_once(self):
@@ -1804,7 +1805,7 @@ class GCodeParserContourDirectionTests(unittest.TestCase):
 
     def warned(self, contour, start="G00 X52. Z2.", cycle="G71 U2. R0.5\nG71 P10 Q20 U0.4 W0.1 F0.25"):
         parser = GCodeParser(chuck_z=-500.0)
-        parser.parse(f"{start}\n{cycle}\n{contour}")
+        paths_of(parser, f"{start}\n{cycle}\n{contour}")
         return [w for w in parser.warnings if w['code'] == self.RULE]
 
     def test_the_generated_shaft_that_steps_down_further_in(self):
@@ -1854,7 +1855,7 @@ class GCodeParserContourDirectionTests(unittest.TestCase):
         for path in paths:
             with self.subTest(program=os.path.basename(path)), open(path, encoding="utf-8") as handle:
                 parser = GCodeParser()
-                parser.parse(handle.read())
+                paths_of(parser, handle.read())
                 self.assertEqual([w for w in parser.warnings if w['code'] == self.RULE], [])
 
 
@@ -1871,7 +1872,7 @@ class ModalStateTests(unittest.TestCase):
                "N80 G00 X100. M05\n")
 
     def setUp(self):
-        self.modal = GCodeParser().parse(self.PROGRAM)['modal']
+        self.modal = paths_of(GCodeParser(), self.PROGRAM)['modal']
 
     def test_every_line_leaves_its_state(self):
         # The text ends in a newline, so its last line is an empty ninth.

@@ -295,7 +295,14 @@ In three steps, each with every test green:
    stock model, the main window's playback steps. Done 2026-11-21; only the
    stock model's tests changed, in how they build the playback, not in what
    they expect.
-3. The plotter reads the IR, `paths` and `as_paths` go.
+3. The plotter reads the IR, `paths` and `as_paths` go. Done 2026-11-21:
+   `parse()` returns the toolpath. The plotter, rendered before and after
+   for the reference and the six sample programs in three states each,
+   drew the same 21 pictures pixel for pixel. Most tests still read the old
+   shape, which `tests/old_paths.py` derives from the toolpath for them
+   alone; `tests/test_reference.py` differs only in that import and in how
+   it reads the program, not in one number. A test can move to the
+   toolpath whenever it is touched.
 
 ### Later
 

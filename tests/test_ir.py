@@ -1,17 +1,18 @@
 """The parser's output as typed moves (vibe_cnc/ir.py). GUI-free.
 
-The old dict of lists is derived from it; every test that reads that dict
-runs unchanged, and is the check that nothing was lost on the way. These
-tests are about the IR itself: what holds for every program, and what the
-derivation has to keep.
+Most tests still read the old dict of lists, which tests/old_paths.py
+derives from it for them, so that what they expect stayed word for word
+what it was. These tests are about the IR itself -- what holds for every
+program -- and about that view, which the other tests rely on.
 """
 import dataclasses
 import math
 import os
 import unittest
 
+from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
-from vibe_cnc.ir import Arc, Move, Stock, ToolChange, Toolpath, as_paths
+from vibe_cnc.ir import Arc, Move, Stock, ToolChange, Toolpath
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "reference.nc")
 
@@ -46,8 +47,7 @@ N220 M30
 def parse(code, chuck_z=-45.0):
     parser = GCodeParser(chuck_z=chuck_z)
     parser.tool_items = {1: {"insert_radius_mm": 0.8}}
-    paths = parser.parse(code)
-    return parser, paths
+    return parser, paths_of(parser, code)
 
 
 class WhatHoldsForEveryProgramTests(unittest.TestCase):
@@ -138,8 +138,8 @@ class WhatAProgramBecomesTests(unittest.TestCase):
 
 
 class TheOldShapeTests(unittest.TestCase):
-    """as_paths() gives back what the parser used to fill, for whatever still
-    reads it."""
+    """tests/old_paths.py gives back what the parser used to return, for the
+    tests that read it."""
 
     @classmethod
     def setUpClass(cls):
@@ -176,8 +176,10 @@ class TheOldShapeTests(unittest.TestCase):
         self.assertIs(self.paths["skipped"], self.toolpath.skipped)
         self.assertIs(self.paths["modal"], self.parser.modal)
 
-    def test_an_empty_toolpath_gives_empty_lists(self):
-        paths = as_paths(Toolpath(), [], {})
+    def test_an_empty_program_gives_empty_lists(self):
+        parser = GCodeParser()
+        self.assertEqual(parser.parse(""), Toolpath())
+        paths = paths_of(parser)
         for kind in ("rapid", "cut", "finish", "thread", "arc", "tool_changes",
                      "collisions", "comp_cut", "comp_arc", "order"):
             self.assertEqual(paths[kind], [], kind)

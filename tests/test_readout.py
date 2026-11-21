@@ -6,6 +6,7 @@ G50 S; F times the speed under G99.
 import math
 import unittest
 
+from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.readout import active_codes, feed_per_minute, readout, spindle_rpm
 
@@ -90,7 +91,7 @@ class ReadoutTests(unittest.TestCase):
     def test_the_parser_state_of_the_shaft_reads_as_expected(self):
         program = ("N10 G18 G40 G80 G97 G99\nN20 G21 G54\nN30 G50 S2500\n"
                    "N110 T0101\nN120 G96 S150 M03\nN130 G00 X42. Z2.\nN140 G01 Z-20. F0.25")
-        modal = GCodeParser().parse(program)['modal']
+        modal = paths_of(GCodeParser(), program)['modal']
 
         shown = readout(modal[7], 42.0, -10.0)
         self.assertEqual(shown['codes'], ['G01', 'G18', 'G21', 'G40', 'G99', 'G96', 'G54', 'M03'])

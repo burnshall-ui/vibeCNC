@@ -6,15 +6,12 @@
 # programmed arc or its complement is not a cosmetic question, so it belongs in
 # the fast CI job rather than behind a Qt import.
 #
-# An arc is an ir.Arc, or the dict the parser used to hand out (start, end,
-# center, radius, cw) for as long as anything still passes one.
+# An arc is an ir.Arc: X a diameter, the centre absolute.
 import math
 
 
 def _arc(arc) -> tuple:
-    """(start, end, centre, radius, clockwise) of an ir.Arc or the old dict."""
-    if isinstance(arc, dict):
-        return arc['start'], arc['end'], arc['center'], arc['radius'], arc['cw']
+    """(start, end, centre, radius, clockwise) of an ir.Arc."""
     return arc.start, arc.end, arc.centre, arc.radius, arc.clockwise
 
 
@@ -76,7 +73,7 @@ def arc_sweep(arc) -> float:
 def sample_arc(arc, steps: int) -> list:
     """The arc as steps + 1 points (X, Z), both ends included, in travel order.
 
-    X is a diameter, as everywhere in the parsed paths. arc_thetas hands back
+    X is a diameter, as everywhere in the toolpath. arc_thetas hands back
     the pair matplotlib wants, which for a counter-clockwise arc means the end
     angle first -- fine for a static patch, and fine for the collision check,
     which only looks at neighbouring pairs. A contour has to come out the way

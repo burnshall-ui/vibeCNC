@@ -9,6 +9,7 @@ import math
 import os
 import unittest
 
+from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "reference.nc")
@@ -81,7 +82,7 @@ class ReferenceProgramTests(unittest.TestCase):
         self.parser = GCodeParser(chuck_z=CHUCK_Z)
         # Pin the nose radius so the fixture does not depend on tools.json.
         self.parser.tool_items = {1: {"insert_radius_mm": 0.8}}
-        self.paths = self.parser.parse(self.source)
+        self.paths = paths_of(self.parser, self.source)
 
     def test_segment_counts(self):
         # Counted without the cycles: three rapids of its own, four cuts, three

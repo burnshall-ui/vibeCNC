@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import List
 
 from .arc_geometry import sample_arc
-from .ir import Arc, Move, Stock, ToolChange, Toolpath, as_paths
+from .ir import Arc, Move, Stock, ToolChange, Toolpath
 from .tool_data import nose_direction_of, nose_offset
 
 # G-codes whose X/Z/U/W/R words are dwell times, offsets or cycle parameters
@@ -165,12 +165,11 @@ class GCodeParser:
         # G00 and M03 as the control shows them, so not in the IR either.
         self.modal = {}
         self.toolpath = Toolpath()
-        # The old dict of lists, derived from the above (ir.as_paths) for as
-        # long as anything reads it.
-        self.paths = as_paths(self.toolpath, self.collisions, self.modal)
 
-    def parse(self, gcode: str) -> dict:
-        """Parses G-code and extracts toolpaths"""
+    def parse(self, gcode: str) -> Toolpath:
+        """Reads a program into its toolpath (ir.Toolpath), which is also kept
+        as self.toolpath; the collisions, the warnings, the modal state and the
+        program end are left on the parser."""
         self.reset()
 
         lines = gcode.split('\n')
@@ -203,8 +202,7 @@ class GCodeParser:
                                  compensated=tuple(self._compensated),
                                  tool_changes=tuple(self._tool_changes),
                                  stock=stock, skipped=frozenset(self._skip))
-        self.paths = as_paths(self.toolpath, self.collisions, self.modal)
-        return self.paths
+        return self.toolpath
 
     @staticmethod
     def _word(line: str, letter: str):
@@ -458,23 +456,16 @@ class GCodeParser:
                        'G02/G03 without I/K and without R — no arc can be drawn')
             return
 
-        arc_data = {
-            'start': (self.x, self.z),
-            'end': (new_x, new_z),
-            'center': (cr * 2.0, cz),  # Store center as diameter
-            'radius': radius,
-            'cw': clockwise,
-            'line': line_num
-        }
-        self._moves.append(Arc(line_num, arc_data['start'], arc_data['end'],
-                               arc_data['center'], radius, clockwise))
+        # The centre as a diameter, like every X.
+        arc = Arc(line_num, (self.x, self.z), (new_x, new_z), (cr * 2.0, cz), radius, clockwise)
+        self._moves.append(arc)
 
-        hit = self._arc_collision_span(arc_data)
+        hit = self._arc_collision_span(arc)
         if hit is not None:
             self.collisions.append([hit[0], hit[1], line_num])
 
         if self._compensating():
-            self._add_compensated_arc(arc_data, cr, cz, radius, clockwise, line_num)
+            self._add_compensated_arc(arc, cr, cz, radius, clockwise, line_num)
 
     # --- Stock ------------------------------------------------------------
 
@@ -1328,7 +1319,7 @@ class GCodeParser:
         self._compensated.append(Move(line_num, ((r1 + offr) * 2.0, z1 + offz),
                                       ((r2 + offr) * 2.0, z2 + offz), 'comp'))
 
-    def _add_compensated_arc(self, arc_data, cr, cz, radius, clockwise, line_num):
+    def _add_compensated_arc(self, arc, cr, cz, radius, clockwise, line_num):
         """Compensated path for one arc, concentric with the programmed one.
 
         Whether the compensated radius grows or shrinks follows from the
@@ -1354,7 +1345,7 @@ class GCodeParser:
 
         nose_r, nose_z = self._nose_vector()
         moved = []
-        for (x, z) in (arc_data['start'], arc_data['end']):
+        for (x, z) in (arc.start, arc.end):
             ur, uz = x / 2.0 - cr, z - cz
             distance = math.hypot(ur, uz)
             if distance < 1e-9:

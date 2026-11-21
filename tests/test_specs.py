@@ -10,6 +10,7 @@ import textwrap
 import unittest
 from types import SimpleNamespace
 
+from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.lint_engine import LintEngine, is_snippet
 from vibe_cnc.specs import SPEC_DIR, SpecError, Word, load_card, load_dialect, load_specs
@@ -50,7 +51,7 @@ class CardsTests(unittest.TestCase):
                     findings = engine.run_all(example.code, snippet=is_snippet(example.code))
                     self.assertEqual([(f.line, f.rule) for f in findings], [])
                     parser = GCodeParser()
-                    paths = parser.parse(example.code)
+                    paths = paths_of(parser, example.code)
                     self.assertEqual(parser.warnings, [])
                     drawn = sum(len(paths.get(kind) or []) for kind in ("cut", "finish", "thread"))
                     self.assertGreater(drawn, 0, "the parser drew no cut")
