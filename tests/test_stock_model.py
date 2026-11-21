@@ -379,10 +379,12 @@ class SampleProgramTests(unittest.TestCase):
     def test_halfway_through_roughing_the_part_is_half_roughed(self):
         # Up to and including the pass at X27, the fifth: X27 from the face to
         # where the passes stop short of the shoulder at Z-20, and X33 behind.
+        # A pass runs along Z; the escape after it, at feed too, does not.
         order = self.paths['order']
-        cuts_of_g71 = [n for n, (kind, _i, line) in enumerate(order)
-                       if kind == 'cut' and line == 21]
-        model = StockPlayback(self.paths, TOOLS).at(cuts_of_g71[4] + 1)
+        passes_of_g71 = [n for n, (kind, i, line) in enumerate(order)
+                         if kind == 'cut' and line == 21
+                         and self.paths['cut'][i][0][0] == self.paths['cut'][i][1][0]]
+        model = StockPlayback(self.paths, TOOLS).at(passes_of_g71[4] + 1)
 
         self.assertEqual(model.at(-10.0)[1], 27.0)
         self.assertEqual(model.at(-27.5)[1], 33.0)

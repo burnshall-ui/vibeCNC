@@ -45,7 +45,7 @@ verified = false
 manual = "4.2.1, fig. 4.2.1 (a)"
 
 [[assumption]]
-text = "Each pass escapes by R at 45 degrees, away from the wall that stopped it, and returns to the start Z with a rapid. The manual has the 45-degree escape in cutting feed; it is drawn as a rapid."
+text = "Each pass escapes by R at 45 degrees in cutting feed, away from the wall that stopped it, and returns to the start Z with a rapid."
 verified = false
 manual = "4.2.1, fig. 4.2.1 (a) and (d)"
 

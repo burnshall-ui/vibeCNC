@@ -778,11 +778,29 @@ class GCodeParserRoughingExpansionTests(unittest.TestCase):
         ])
         _parser, paths = self._parse(source)
 
-        levels = [s[0][1] for s in paths["cut"] if s[0][1] == s[1][1]]
-        self.assertEqual(levels[:3], [1.0, 0.0, -1.0])
-        for segment in paths["cut"][:3]:
+        passes = [s for s in paths["cut"] if s[0][1] == s[1][1]]
+        self.assertEqual([s[0][1] for s in passes[:3]], [1.0, 0.0, -1.0])
+        for segment in passes[:3]:
             self.assertEqual(segment[0][0], 52.0)      # each pass runs in X
             self.assertEqual(segment[1][0], 20.0)
+
+    def test_g72_escapes_at_45_degrees_at_feed(self):
+        # R0.5, a radius: 0.5 back along Z, away from the face just cut, and
+        # 0.5 out in X, which is 1.0 on the diameter. It went 0.5 on the
+        # diameter, 0.25 of radius: 63 degrees, and as a rapid.
+        source = "\n".join([
+            "G00 X52. Z2.",
+            "G72 W1.0 R0.5",
+            "G72 P100 Q200 U0. W0. F0.25",
+            "N100 G01 Z-4. F0.15",
+            "N200 X20.",
+        ])
+        _parser, paths = self._parse(source)
+
+        cuts = paths["cut"]
+        self.assertEqual(cuts[0][:2], [(52.0, 1.0), (20.0, 1.0)])
+        self.assertEqual(cuts[1][:2], [(20.0, 1.0), (21.0, 1.5)])
+        self.assertNotIn([(20.0, 1.0), (21.0, 1.5)], [s[:2] for s in paths["rapid"]])
 
     def test_a_cycle_without_a_depth_of_cut_is_reported(self):
         parser, paths = self._parse(

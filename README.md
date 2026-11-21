@@ -164,8 +164,6 @@ yet, so every card says `verified = false`. Known simplifications:
   not drawn.
 - G73 spaces its passes evenly between the first and the last; the manual
   does not say how.
-- The 45° escape after each G71/G72 pass is drawn as a rapid; the control
-  makes it at cutting feed.
 - Inch input (G20) is not supported.
 - The material removed takes each tool's body from its tip number, and the
   clearance behind the tip from its holder and insert codes (5° for a CNMG

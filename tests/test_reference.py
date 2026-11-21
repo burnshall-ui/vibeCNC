@@ -108,21 +108,72 @@ class ReferenceProgramTests(unittest.TestCase):
         total = sum(segment_length(s) for s in outside_the_cycle(self.paths["rapid"]))
         self.assertAlmostEqual(total, expected, places=9)
 
+    # The roughed contour is the programmed one moved U0.4 out on the diameter
+    # and W0.1 towards +Z: Ø20.4 from Z0.1 to Z-9.9, then the taper to Ø30.4
+    # at Z-14.9. A layer above Ø30.4 meets no contour and runs to its far end,
+    # Z-14.9; one below meets the taper at Z = -9.9 - 5 * (X - 20.4) / 10.
+    LAYERS = [49.0, 46.0, 43.0, 40.0, 37.0, 34.0, 31.0, 28.0, 25.0, 22.0]
+    LAYER_ENDS = [-14.9] * 7 + [-9.9 - 0.5 * 7.6, -9.9 - 0.5 * 4.6, -9.9 - 0.5 * 1.6]
+
     def test_the_roughing_cycle_cuts_the_layers_it_should(self):
         # Ø52 down to the Ø20.4 the allowance leaves, 3.0 a pass: ten layers,
-        # and then one run along the roughed contour.
+        # each followed by its escape, and then one run along the roughed
+        # contour.
         cuts = inside_the_cycle(self.paths["cut"])
+        layers = cuts[0:-2:2]
 
         # The layers come first, then the two segments of the contour run --
         # which is also parallel to the axis for its first half, so it has to
         # be told apart by position rather than by shape.
-        self.assertEqual([s[0][0] for s in cuts[:-2]],
-                         [49.0, 46.0, 43.0, 40.0, 37.0,
-                          34.0, 31.0, 28.0, 25.0, 22.0])
+        self.assertEqual([s[0] for s in layers], [(x, 0.0) for x in self.LAYERS])
+        for layer, x, z in zip(layers, self.LAYERS, self.LAYER_ENDS):
+            self.assertEqual(layer[1][0], x)
+            self.assertAlmostEqual(layer[1][1], z, places=9)
         self.assertEqual(cuts[-2:], [
             [(20.4, 0.1), (20.4, -9.9), CYCLE_LINE],
             [(20.4, -9.9), (30.4, -14.9), CYCLE_LINE],
         ])
+
+    def test_each_layer_escapes_at_45_degrees_at_feed(self):
+        # R0.5 is the escape, a radius: 1.0 out on the diameter and 0.5 back
+        # along Z from where the layer ended, at cutting feed (B-64604EN-1/01,
+        # 4.2.1, type I (3)). It was drawn as a rapid.
+        cuts = inside_the_cycle(self.paths["cut"])
+        escapes = cuts[1:-2:2]
+
+        self.assertEqual(len(escapes), 10)
+        for escape, x, z in zip(escapes, self.LAYERS, self.LAYER_ENDS):
+            (x1, z1), (x2, z2), _line = escape
+            self.assertEqual(x1, x)
+            self.assertAlmostEqual(z1, z, places=9)
+            self.assertAlmostEqual(x2, x + 1.0, places=9)
+            self.assertAlmostEqual(z2, z + 0.5, places=9)
+        # None of them is a rapid any more: every rapid of the cycle runs
+        # along an axis, or to the contour and back from it.
+        diagonal = [s for s in inside_the_cycle(self.paths["rapid"])
+                    if s[0][0] != s[1][0] and s[0][1] != s[1][1]]
+        self.assertEqual([(s[0], s[1]) for s in diagonal],
+                         [((23.0, 0.0), (20.4, 0.1)), ((30.4, -14.9), (52.0, 0.0))])
+
+    def test_the_roughing_cycle_path_lengths(self):
+        # Cut: the layers, 7 * 14.9 + 13.7 + 12.2 + 10.7; ten escapes of
+        # hypot(0.5, 0.5); the contour run, 10.0 along Ø20.4 and hypot(5, 5)
+        # up the taper.
+        cut = (7 * 14.9 + 13.7 + 12.2 + 10.7 + 10 * math.hypot(0.5, 0.5)
+               + 10.0 + math.hypot(5.0, 5.0))
+        # Rapid: 1.5 in to the first layer (Ø52 to Ø49); back to Z0 from each
+        # escape, 7 * 14.4 + 13.2 + 11.7 + 10.2; across to the next layer,
+        # Ø(X+1) to Ø(X-3), 2.0 nine times; from Ø23/Z0 to the contour at
+        # Ø20.4/Z0.1; and from its end at Ø30.4/Z-14.9 back to Ø52/Z0.
+        rapid = (1.5 + 7 * 14.4 + 13.2 + 11.7 + 10.2 + 9 * 2.0
+                 + math.hypot(1.3, 0.1) + math.hypot(10.8, 14.9))
+        self.assertAlmostEqual(cut, 165.042135624, places=6)
+        self.assertAlmostEqual(rapid, 175.106285971, places=6)
+
+        self.assertAlmostEqual(sum(segment_length(s) for s in inside_the_cycle(self.paths["cut"])),
+                               cut, places=9)
+        self.assertAlmostEqual(sum(segment_length(s) for s in inside_the_cycle(self.paths["rapid"])),
+                               rapid, places=9)
 
     def test_no_pass_touches_the_finished_contour(self):
         # U0.4 and W0.1 are what the finishing cut is there for.

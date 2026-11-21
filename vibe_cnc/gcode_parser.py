@@ -771,7 +771,8 @@ class GCodeParser:
 
     def _one_roughing_pass(self, value, level, travel, start, rough, forward,
                            line_num):
-        """One layer: feed in, cut until the contour stops it, retract, return."""
+        """One layer: in to the depth, cut until the contour stops it, escape at
+        45 degrees at feed, return to the start in rapid."""
         limit = self._contour_limit(rough, level, travel, value, forward)
         if limit is None:
             return
@@ -785,11 +786,17 @@ class GCodeParser:
         self._record_move('rapid', (self.x, self.z), entry, line_num)
         self._record_move('cut', entry, end, line_num)
 
-        # Retract at 45 degrees, away from the wall that stopped the pass.
+        # Escape by R at 45 degrees, away from the wall that stopped the pass,
+        # at cutting feed: B-64604EN-1/01, 4.2.1, type I (3) and type II (3);
+        # G72 is the same (4.2.2). It was drawn as a rapid. Only the way back
+        # to the start is a rapid. R is a radius, so whichever of the two
+        # moves runs in X is twice it on the diameter: G71 escapes outwards in
+        # X, G72 back along X -- where it used to go R/2, 63 degrees, not 45.
         away = self.cycle_retract * (1.0 if start[level] > value else -1.0)
         back = -self.cycle_retract * forward
-        corner = point(value + away * (2.0 if level == 0 else 1.0), limit + back)
-        self._record_move('rapid', end, corner, line_num)
+        corner = point(value + away * (2.0 if level == 0 else 1.0),
+                       limit + back * (2.0 if travel == 0 else 1.0))
+        self._record_move('cut', end, corner, line_num)
         self._record_move('rapid', corner, point(corner[level], start[travel]),
                           line_num)
         self.x, self.z = point(corner[level], start[travel])
