@@ -22,6 +22,7 @@ import matplotlib.patches as patches
 # Re-exported here because this module has always been its import site.
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.arc_geometry import arc_thetas, sample_arc
+from vibe_cnc.ir import Arc, Move
 from vibe_cnc.stock_model import StockPlayback, body_for, tool_at
 from vibe_cnc.tool_shape import drill_outline, turning_outline, turning_tool
 
@@ -130,12 +131,12 @@ class GCodePlotterWidget(QWidget):
     """2D visualization for turned parts with Matplotlib"""
 
     line_clicked = pyqtSignal(int)  # Signal: Line was clicked
-    # A program was parsed and drawn: its moves, colours and modal state are
-    # in paths_cache, for the position display and the timeline.
+    # A program was parsed and drawn: its moves are in toolpath and its modal
+    # state in parser.modal, for the position display and the timeline.
     parsed = pyqtSignal()
     # Where the playback has the tool: x (diameter), z, how many moves have
     # been made, how far the next one has come (0 to 1) while it glides, and
-    # the kind of the move being made ('rapid', 'cut', ... as in paths_cache).
+    # the kind of the move being made: its purpose ('rapid', 'cut', ...), or 'arc'.
     motion = pyqtSignal(float, float, int, float, str)
 
     def __init__(self, colors: dict, chuck_z: float = -5.0,
@@ -144,6 +145,12 @@ class GCodePlotterWidget(QWidget):
         self.colors = colors
         self.parser = GCodeParser(chuck_z=chuck_z, chuck_diameter=chuck_diameter)
         self.current_line = None
+        # What the parser made of the program (ir.Toolpath), None until a
+        # program is parsed, and the chuck collisions it found.
+        self.toolpath = None
+        self._collisions = ()
+        # The old dict of lists, kept beside it for the tests that still read
+        # it (docs/PLAN.md, step D.3); nothing here does.
         self.paths_cache = None
         self.highlight_artist = None  # Red marker for current line
         self._last_code_hash = None  # Hash of the last drawn code
@@ -163,9 +170,9 @@ class GCodePlotterWidget(QWidget):
         self.live_step = None
         # Rebuilt after every parse: the moves of each line in order, and each
         # move's place in its line.
-        self._moves_of_line = {}
-        self._rank = {}
-        self._move_of = {}  # id() of a straight segment -> (list, index)
+        self._moves_of_line = {}  # line -> order index of each of its moves
+        self._rank = {}           # order index -> place in its line
+        self._move_of = {}  # id() of a straight Move -> its order index
         # What is left of the blank, move by move. Rebuilt after every parse.
         self._stock_playback = None
         self._stock_cache = None  # (key, shapes) of the stock last drawn
@@ -180,7 +187,6 @@ class GCodePlotterWidget(QWidget):
         self._ahead_for = None
         self._tools_shown = None
         self._stock_drawn = None
-        self._order_index = {}
         self._static_bg = None
         self._scene_bg = None
         self._glow = []
@@ -352,8 +358,8 @@ class GCodePlotterWidget(QWidget):
         real angle in radius space, which is what arc_thetas returns.
         """
         theta1, theta2 = arc_thetas(arc)
-        radius = arc['radius']
-        cx, cz = arc['center']
+        radius = arc.radius
+        cx, cz = arc.centre
         # Transposing the axes reflects the plane, which reverses the sense of
         # rotation: a point at angle t in (radius, Z) sits at 90 - t in (Z,
         # diameter). Hence the swapped, mirrored pair -- matplotlib always
@@ -368,22 +374,22 @@ class GCodePlotterWidget(QWidget):
         What has been cut away shows where it was; the material left is drawn
         over it in the scene layer, by _sync_stock.
         """
-        stock = self.paths_cache.get('stock') if self.paths_cache else None
+        stock = self.toolpath.stock if self.toolpath is not None else None
         if not stock:
             return
-        z_back = stock['z_front'] - stock['length']
-        diameter = stock['diameter']
+        z_back = stock.z_front - stock.length
+        diameter = stock.diameter
         blank = dict(linewidth=0.8, linestyle=(0, (4, 3)), edgecolor=BLANK_EDGE,
                      facecolor=(1.0, 1.0, 1.0, 0.03), zorder=0.6)
         # The upper half of the section, with the centre line as its bottom
         # edge -- the way the control draws a turned part.
-        self.ax.add_patch(patches.Rectangle((z_back, 0.0), stock['length'], diameter,
+        self.ax.add_patch(patches.Rectangle((z_back, 0.0), stock.length, diameter,
                                             gid='stock', **blank))
         if self.mirror:
-            self.ax.add_patch(patches.Rectangle((z_back, -diameter), stock['length'],
+            self.ax.add_patch(patches.Rectangle((z_back, -diameter), stock.length,
                                                 diameter, gid='stock_view', **blank))
         # At the far end, clear of the rapids that arrive at the front face.
-        self.ax.text(z_back, diameter, f" STOCK Ø{diameter:g} × {stock['length']:g}",
+        self.ax.text(z_back, diameter, f" STOCK Ø{diameter:g} × {stock.length:g}",
                      ha='left', va='bottom', color=LABEL, fontsize=7)
 
     def _stock_shapes(self, model) -> dict:
@@ -480,8 +486,8 @@ class GCodePlotterWidget(QWidget):
         """
         at_position = {}
         for tc in shown:
-            key = (round(tc['z'], 3), round(tc['x'], 3))
-            at_position.setdefault(key, []).append(tc['tool'])
+            key = (round(tc.at[1], 3), round(tc.at[0], 3))
+            at_position.setdefault(key, []).append(tc.tool)
 
         artists = []
         for (z, x), tools in at_position.items():
@@ -491,28 +497,33 @@ class GCodePlotterWidget(QWidget):
                                         va='center'))
         return artists
 
-    def _colour_of(self, kind, line):
+    @staticmethod
+    def _kind_of(move) -> str:
+        """What a move is drawn as: its purpose, or 'arc'."""
+        return 'arc' if isinstance(move, Arc) else move.purpose
+
+    def _colour_of(self, move):
         """The colour of a move: its kind, and for a cut, whether a drill makes it."""
-        if kind in ('cut', 'arc') and line in self._drill_lines:
+        if move.purpose == 'cut' and move.line in self._drill_lines:
             return PATH_COLOURS['drill']
-        return PATH_COLOURS['cut' if kind == 'arc' else kind]
+        return PATH_COLOURS[move.purpose]
 
     def move_colours(self) -> list:
         """The colour of every move of the program, in the order they run."""
-        if not self.paths_cache:
+        if self.toolpath is None:
             return []
-        return [self._colour_of(kind, line) for kind, _index, line in self.paths_cache['order']]
+        return [self._colour_of(move) for move in self.toolpath.moves]
 
-    def _points_of(self, kind, index):
+    @staticmethod
+    def _points_of(move):
         """One move as the (X, Z) points it runs through, an arc along its chords."""
-        if kind == 'arc':
-            return sample_arc(self.paths_cache['arc'][index], ARC_CHORDS)
-        start, end, _line = self.paths_cache[kind][index]
-        return [start, end]
+        if isinstance(move, Arc):
+            return sample_arc(move, ARC_CHORDS)
+        return [move.start, move.end]
 
-    def _segments_of(self, kind, index):
+    def _segments_of(self, move):
         """One move as ((z, x), (z, x)) segments, an arc along its chords."""
-        points = self._points_of(kind, index)
+        points = self._points_of(move)
         return [((z0, x0), (z1, x1)) for (x0, z0), (x1, z1) in zip(points, points[1:])]
 
     # --- the picture in three layers ---------------------------------------
@@ -560,8 +571,7 @@ class GCodePlotterWidget(QWidget):
             collection.set_animated(True)
         self._sync_scene()
 
-        paths = self.paths_cache
-        return bool(paths['order'] or paths.get('comp_cut') or paths.get('comp_arc'))
+        return bool(self.toolpath.moves or self.toolpath.compensated)
 
     def _put(self, key, artists):
         """Files artists in the scene layer under `key`."""
@@ -575,11 +585,11 @@ class GCodePlotterWidget(QWidget):
         for artist in self._scene.pop(key, ()):
             artist.remove()
 
-    def _done(self, i, kind, index, line) -> bool:
+    def _done(self, i) -> bool:
         """Whether move i of the program counts as made: reached, and not still gliding."""
         if self._glide is not None and self._glide['index'] == i:
             return False
-        return self._shown(line, (kind, index))
+        return self._shown(self.toolpath.moves[i].line, i)
 
     def _sync_scene(self):
         """Brings the scene layer to the playback's position.
@@ -588,15 +598,13 @@ class GCodePlotterWidget(QWidget):
         reached and takes it out of the moves ahead. The material is redrawn
         when the cut changed it.
         """
-        paths = self.paths_cache
-        order = paths['order']
-        done = {i for i, (kind, index, line) in enumerate(order)
-                if self._done(i, kind, index, line)}
+        toolpath = self.toolpath
+        done = {i for i in range(len(toolpath.moves)) if self._done(i)}
 
         for i in self._done_moves - done:
             self._drop(('move', i))
         for i in sorted(done - self._done_moves):
-            self._put(('move', i), self._draw_move(*order[i]))
+            self._put(('move', i), self._draw_move(toolpath.moves[i]))
         self._done_moves = done
         if self._ahead_for != done:
             self._sync_ahead(done)
@@ -604,29 +612,30 @@ class GCodePlotterWidget(QWidget):
         # Compensated paths (G41/G42): where the nose centre runs. Dashed, and
         # filed under their line only.
         comp = PATH_COLOURS['comp']
-        for name in ('comp_cut', 'comp_arc'):
-            for i, item in enumerate(paths.get(name, [])):
-                line = item['line'] if name == 'comp_arc' else item[2]
-                key = (name, i)
-                if self._shown(line) and key not in self._scene:
-                    if name == 'comp_arc':
-                        arc = item
-                        drawn = [self._draw_arc(arc, color=comp, linewidth=1.2,
-                                                linestyle='--', alpha=0.9, zorder=3)]
-                    else:
-                        (x1, z1), (x2, z2), _line = item
-                        drawn = self.ax.plot([z1, z2], [x1, x2], color=comp, linewidth=1.2,
-                                             linestyle='--', alpha=0.9, zorder=3)
-                    self._put(key, drawn)
-                elif not self._shown(line) and key in self._scene:
-                    self._drop(key)
+        for i, item in enumerate(toolpath.compensated):
+            key = ('comp', i)
+            if self._shown(item.line) and key not in self._scene:
+                if isinstance(item, Arc):
+                    drawn = [self._draw_arc(item, color=comp, linewidth=1.2,
+                                            linestyle='--', alpha=0.9, zorder=3)]
+                else:
+                    (x1, z1), (x2, z2) = item.start, item.end
+                    drawn = self.ax.plot([z1, z2], [x1, x2], color=comp, linewidth=1.2,
+                                         linestyle='--', alpha=0.9, zorder=3)
+                self._put(key, drawn)
+            elif not self._shown(item.line) and key in self._scene:
+                self._drop(key)
 
-        # Collisions. A straight one is the very segment that was filed under
-        # cut or rapid, so it appears with its move.
-        for i, segment in enumerate(paths['collisions']):
-            (x1, z1), (x2, z2), line = segment
-            move = self._move_of.get(id(segment))
-            show = (self._order_index[move] in done) if move else self._shown(line)
+        # Collisions. A straight one is a move of the toolpath itself, so it
+        # appears with that move; on an arc it is the span that enters the
+        # chuck, [start, end, line], shown with its line.
+        for i, hit in enumerate(self._collisions):
+            if isinstance(hit, Move):
+                (x1, z1), (x2, z2), line = hit.start, hit.end, hit.line
+            else:
+                (x1, z1), (x2, z2), line = hit
+            move = self._move_of.get(id(hit))
+            show = (move in done) if move is not None else self._shown(line)
             key = ('collision', i)
             if show and key not in self._scene:
                 self._put(key, self.ax.plot([z1, z2], [x1, x2],
@@ -635,21 +644,21 @@ class GCodePlotterWidget(QWidget):
             elif not show and key in self._scene:
                 self._drop(key)
 
-        shown = [tc for tc in paths['tool_changes'] if self._shown(tc['line'])]
-        if self._tools_shown != [tc['line'] for tc in shown]:
+        shown = [tc for tc in toolpath.tool_changes if self._shown(tc.line)]
+        if self._tools_shown != [tc.line for tc in shown]:
             self._drop('tools')
             self._put('tools', self._draw_tool_changes(shown))
-            self._tools_shown = [tc['line'] for tc in shown]
+            self._tools_shown = [tc.line for tc in shown]
 
         self._sync_stock()
 
-    def _draw_move(self, kind, index, line) -> list:
+    def _draw_move(self, move) -> list:
         """The artists of one move made: a line of its own, or an arc."""
-        colour = self._colour_of(kind, line)
-        if kind == 'arc':
-            arc = self.paths_cache['arc'][index]
-            return [self._draw_arc(arc, color=colour, linewidth=1.6, zorder=2)]
-        (x1, z1), (x2, z2), _line = self.paths_cache[kind][index]
+        colour = self._colour_of(move)
+        if isinstance(move, Arc):
+            return [self._draw_arc(move, color=colour, linewidth=1.6, zorder=2)]
+        (x1, z1), (x2, z2) = move.start, move.end
+        kind = move.purpose
         if kind == 'rapid':
             return self.ax.plot([z1, z2], [x1, x2], color=colour, linewidth=0.9,
                                 linestyle=(0, (1.5, 2.5)), alpha=0.8, zorder=1)
@@ -669,13 +678,13 @@ class GCodePlotterWidget(QWidget):
         """
         self._drop('ahead')
         styles = {'solid': ([], []), 'dotted': ([], [])}  # segments, colours
-        for i, (kind, index, line) in enumerate(self.paths_cache['order']):
+        for i, move in enumerate(self.toolpath.moves):
             if i in done:
                 continue
-            segments = self._segments_of(kind, index)
-            target = styles['dotted' if kind == 'rapid' else 'solid']
+            segments = self._segments_of(move)
+            target = styles['dotted' if move.purpose == 'rapid' else 'solid']
             target[0].extend(segments)
-            target[1].extend([self._colour_of(kind, line)] * len(segments))
+            target[1].extend([self._colour_of(move)] * len(segments))
         for style, (segments, colours) in styles.items():
             if segments:
                 self._put('ahead', [self.ax.add_collection(LineCollection(
@@ -687,7 +696,7 @@ class GCodePlotterWidget(QWidget):
 
     def _sync_stock(self):
         """The material left at this point of the playback, redrawn when it changed."""
-        if not self.paths_cache.get('stock') or self._stock_playback is None:
+        if not self.toolpath.stock or self._stock_playback is None:
             return
         model = self._stock_playback.at(self._moves_reached())
         if model is None:
@@ -720,25 +729,24 @@ class GCodePlotterWidget(QWidget):
         position, and framing them shrank the part to a sliver in one corner.
         They are still drawn and stay reachable by zooming out.
         """
-        paths = self.paths_cache
+        toolpath = self.toolpath
         points = []  # (x, z)
-        for key in ('cut', 'finish', 'thread', 'comp_cut', 'collisions'):
-            for start, end, _line in paths.get(key, []):
-                points.extend((start, end))
-        for key in ('arc', 'comp_arc'):
-            for arc in paths.get(key, []):
-                points.extend((arc['start'], arc['end']))
-        stock = paths.get('stock')
+        for move in toolpath.moves + toolpath.compensated:
+            if isinstance(move, Arc) or move.purpose != 'rapid':
+                points.extend((move.start, move.end))
+        for hit in self._collisions:
+            points.extend((hit.start, hit.end) if isinstance(hit, Move) else hit[:2])
+        stock = toolpath.stock
         if stock:
-            points.append((stock['diameter'], stock['z_front']))
-            points.append((0.0, stock['z_front'] - stock['length']))
+            points.append((stock.diameter, stock.z_front))
+            points.append((0.0, stock.z_front - stock.length))
             if self.mirror:
                 # The view below the centre line is the same size again.
-                points.append((-stock['diameter'], stock['z_front'] - stock['length']))
+                points.append((-stock.diameter, stock.z_front - stock.length))
         if not points:
             # Nothing is cut; a program of rapids alone still wants a frame.
-            for start, end, _line in paths['rapid']:
-                points.extend((start, end))
+            for move in toolpath.moves:
+                points.extend((move.start, move.end))
         if not points:
             return None
         # The centre line and the programmed zero: G54 is always drawn.
@@ -796,10 +804,12 @@ class GCodePlotterWidget(QWidget):
 
         # Parse G-Code
         self.paths_cache = self.parser.parse(self.pending_code)
+        self.toolpath = self.parser.toolpath
+        self._collisions = tuple(self.parser.collisions)
         self._index_moves()
-        self._stock_playback = StockPlayback(self.parser.toolpath, self.parser.tool_items)
-        self._changes = sorted((change['line'], change['tool'])
-                               for change in self.paths_cache['tool_changes'])
+        self._stock_playback = StockPlayback(self.toolpath, self.parser.tool_items)
+        self._changes = sorted((change.line, change.tool)
+                               for change in self.toolpath.tool_changes)
         self._drill_lines = self._lines_drilled()
 
         if not self._draw_scene():
@@ -872,17 +882,13 @@ class GCodePlotterWidget(QWidget):
     # --- the move being made -------------------------------------------------
 
     def _current_move(self):
-        """(order index, kind, index) of the move the playback is on, or None."""
-        if self.live_max_line is None or not self.paths_cache:
+        """The order index of the move the playback is on, or None."""
+        if self.live_max_line is None or self.toolpath is None:
             return None
         if self._glide is not None:
-            i = self._glide['index']
-        else:
-            i = self._moves_reached() - 1
-            if i < 0:
-                return None
-        kind, index, _line = self.paths_cache['order'][i]
-        return i, kind, index
+            return self._glide['index']
+        i = self._moves_reached() - 1
+        return i if i >= 0 else None
 
     def _tool_point(self):
         """Where the tool is, (x, z): along the gliding move, or at the end of
@@ -892,19 +898,17 @@ class GCodePlotterWidget(QWidget):
         current = self._current_move()
         if current is None:
             return None
-        _i, kind, index = current
-        return self._points_of(kind, index)[-1]
+        return self._points_of(self.toolpath.moves[current])[-1]
 
     def _update_motion(self):
         """Puts the motion layer where the playback is."""
         segments = []
         current = self._current_move()
         if current is not None:
-            _i, kind, index = current
             if self._glide is not None:
                 segments = self._glide['done']
             else:
-                segments = self._segments_of(kind, index)
+                segments = self._segments_of(self.toolpath.moves[current])
         for collection in self._glow:
             collection.set_segments(segments)
         self._place_tool(current)
@@ -912,7 +916,7 @@ class GCodePlotterWidget(QWidget):
         point = self._tool_point()
         if point is not None:
             gliding = self._glide['progress'] if self._glide is not None else 0.0
-            kind = current[1] if current is not None else ''
+            kind = self._kind_of(self.toolpath.moves[current]) if current is not None else ''
             self.motion.emit(float(point[0]), float(point[1]), self._moves_reached(),
                              gliding, kind)
 
@@ -921,7 +925,7 @@ class GCodePlotterWidget(QWidget):
         number = None
         point = None
         if current is not None:
-            line = self.paths_cache['order'][current[0]][2]
+            line = self.toolpath.moves[current].line
             number = tool_at(line, self._changes)
             point = self._tool_point()
         for other, artists in self._tool_art.items():
@@ -991,10 +995,10 @@ class GCodePlotterWidget(QWidget):
         current = self._current_move() if glide_ms > 0 else None
         if current is None:
             return
-        i, kind, index = current
+        i = current
         if i in made_before or i not in self._done_moves:
             return
-        points = self._points_of(kind, index)
+        points = self._points_of(self.toolpath.moves[i])
         # Length as drawn on a lathe: X is a diameter, so it counts half.
         steps = [math.hypot((x1 - x0) / 2.0, z1 - z0)
                  for (x0, z0), (x1, z1) in zip(points, points[1:])]
@@ -1047,7 +1051,7 @@ class GCodePlotterWidget(QWidget):
         if self._glide is None:
             return
         self._stop_glide()
-        if self.paths_cache:
+        if self.toolpath is not None:
             self._sync_scene()
             self._update_motion()
             self._render_scene()
@@ -1059,19 +1063,17 @@ class GCodePlotterWidget(QWidget):
     def _draw_highlight(self):
         """The white ring: at the end of the cursor's line, or on the tool
         while a playback runs."""
-        if self.current_line is None or not self.paths_cache:
+        if self.current_line is None or self.toolpath is None:
             if self.highlight_artist:
                 self.highlight_artist.set_visible(False)
             return
 
-        # Find segment with this line number
+        # The end of the line's first rapid, or else of its first straight cut.
         target_pos = None
-        for segment_list in [self.paths_cache['rapid'], self.paths_cache['cut']]:
-            for segment in segment_list:
-                (x1, z1), (x2, z2), line = segment
-                if line == self.current_line:
-                    target_pos = (x2, z2)  # End position of the segment
-                    break
+        for purpose in ('rapid', 'cut'):
+            target_pos = next((move.end for move in self.toolpath.moves
+                               if isinstance(move, Move) and move.purpose == purpose
+                               and move.line == self.current_line), None)
             if target_pos:
                 break
 
@@ -1082,10 +1084,8 @@ class GCodePlotterWidget(QWidget):
 
         # Check tool changes
         if not target_pos:
-            for tc in self.paths_cache['tool_changes']:
-                if tc['line'] == self.current_line:
-                    target_pos = (tc['x'], tc['z'])
-                    break
+            target_pos = next((tc.at for tc in self.toolpath.tool_changes
+                               if tc.line == self.current_line), None)
 
         if target_pos:
             # Create marker or update position
@@ -1107,30 +1107,31 @@ class GCodePlotterWidget(QWidget):
 
     def _find_closest_line(self, click_x, click_z):
         """Finds the closest G-code line to the click position"""
-        if not self.paths_cache:
+        if self.toolpath is None:
             return None
 
         min_dist = float('inf')
         closest_line = None
 
         # Distances are measured as drawn: X is a diameter, so it counts half.
-        # Search all segments
-        for segment_list in [self.paths_cache['rapid'], self.paths_cache['cut'],
-                             self.paths_cache['finish'], self.paths_cache['thread']]:
-            for segment in segment_list:
-                (x1, z1), (x2, z2), line = segment
-                # Distance to end point
+        # The end of every straight move, rapids first, as they were searched.
+        straight = [move for move in self.toolpath.moves if isinstance(move, Move)]
+        for purpose in ('rapid', 'cut', 'finish', 'thread'):
+            for move in straight:
+                if move.purpose != purpose:
+                    continue
+                x2, z2 = move.end
                 dist = math.sqrt(((x2 - click_x) / 2)**2 + (z2 - click_z)**2)
                 if dist < min_dist:
                     min_dist = dist
-                    closest_line = line
+                    closest_line = move.line
 
         # Check tool changes
-        for tc in self.paths_cache['tool_changes']:
-            dist = math.sqrt(((tc['x'] - click_x) / 2)**2 + (tc['z'] - click_z)**2)
+        for tc in self.toolpath.tool_changes:
+            dist = math.sqrt(((tc.at[0] - click_x) / 2)**2 + (tc.at[1] - click_z)**2)
             if dist < min_dist:
                 min_dist = dist
-                closest_line = tc['line']
+                closest_line = tc.line
 
         return closest_line
 
@@ -1223,11 +1224,11 @@ class GCodePlotterWidget(QWidget):
 
     def _lines_drilled(self) -> frozenset:
         """The lines whose cuts a drill makes, so they get the drill's colour."""
-        changes = sorted((change['line'], change['tool'])
-                         for change in self.paths_cache['tool_changes'])
+        changes = sorted((change.line, change.tool) for change in self.toolpath.tool_changes)
         tools = self.parser.tool_items
-        return frozenset(line for _start, _end, line in self.paths_cache['cut']
-                         if body_for(tools.get(tool_at(line, changes))).kind == 'drill')
+        return frozenset(move.line for move in self.toolpath.moves
+                         if isinstance(move, Move) and move.purpose == 'cut'
+                         and body_for(tools.get(tool_at(move.line, changes))).kind == 'drill')
 
     def _on_mouse_release(self, event):
         """Mouse release event"""
@@ -1295,7 +1296,7 @@ class GCodePlotterWidget(QWidget):
 
         self.current_line = line_num
 
-        if not self.paths_cache:
+        if self.toolpath is None:
             return
 
         self._draw_highlight()
@@ -1343,7 +1344,7 @@ class GCodePlotterWidget(QWidget):
         A move still gliding arrives at once, so the scene never falls behind
         the playback; the move reached now glides in its place.
         """
-        if not self.paths_cache:
+        if self.toolpath is None:
             return
         self._stop_glide()
         made_before = set(self._done_moves)
@@ -1361,29 +1362,24 @@ class GCodePlotterWidget(QWidget):
         moves = self._moves_of_line.get(line_num, ())
         if not 1 <= step <= len(moves):
             return None
-        kind, index = moves[step - 1]
-        if kind == 'arc':
-            return self.paths_cache['arc'][index]['end']
-        return self.paths_cache[kind][index][1]
+        return self.toolpath.moves[moves[step - 1]].end
 
     def skipped_lines(self):
         """Lines that only describe a roughing contour; a playback goes past them."""
-        return self.paths_cache['skipped'] if self.paths_cache else frozenset()
+        return self.toolpath.skipped if self.toolpath is not None else frozenset()
 
     def _index_moves(self):
         """Works out each move's place in its line, after every parse."""
         self._moves_of_line = {}
         self._rank = {}
-        self._order_index = {}
-        for i, (kind, index, line) in enumerate(self.paths_cache['order']):
-            moves = self._moves_of_line.setdefault(line, [])
-            self._rank[(kind, index)] = len(moves)
-            self._order_index[(kind, index)] = i
-            moves.append((kind, index))
-        # Collisions on straight moves are the same segment object as the
-        # move, so they can borrow its place in the line.
-        self._move_of = {id(self.paths_cache[kind][index]): (kind, index)
-                         for (kind, index) in self._rank if kind != 'arc'}
+        for i, move in enumerate(self.toolpath.moves):
+            moves = self._moves_of_line.setdefault(move.line, [])
+            self._rank[i] = len(moves)
+            moves.append(i)
+        # A collision on a straight move is that Move itself, so it can borrow
+        # its place in the program.
+        self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)
+                         if isinstance(move, Move)}
 
     def _moves_reached(self) -> int:
         """How many moves have been made, in the order they run.
@@ -1391,16 +1387,16 @@ class GCodePlotterWidget(QWidget):
         All of them outside a playback, so the static picture is the finished
         part. A move still gliding is not made yet.
         """
-        order = self.paths_cache['order']
-        for count, (kind, index, line) in enumerate(order):
-            if not self._done(count, kind, index, line):
+        moves = self.toolpath.moves
+        for count in range(len(moves)):
+            if not self._done(count):
                 return count
-        return len(order)
+        return len(moves)
 
     def _shown(self, line: int, move=None) -> bool:
         """Whether something filed under `line` is drawn at this point of the playback.
 
-        `move` is (list, index) for a move that has a place in its line. Without
+        `move` is the order index of a move, which has a place in its line. Without
         one -- a tool change, a compensated path -- the line alone decides.
         """
         if self.live_max_line is None or line < self.live_max_line:

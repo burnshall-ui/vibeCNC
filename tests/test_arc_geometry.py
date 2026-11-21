@@ -77,8 +77,9 @@ class NoSecondCopyTests(unittest.TestCase):
         self.assertNotIn("atan2", source)
         # Two kinds of arc (programmed and compensated), drawn by one routine.
         # It was four while the full update and the live redraw each carried
-        # their own copy of the drawing code.
-        self.assertEqual(source.count("self._draw_arc(arc"), 2)
+        # their own copy of the drawing code. Counted by its calls, whatever
+        # the arc is called there.
+        self.assertEqual(source.count("self._draw_arc("), 2)
 
 
 class FullCircleTests(unittest.TestCase):
