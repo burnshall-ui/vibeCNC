@@ -926,6 +926,97 @@ class TheFaceTests(unittest.TestCase):
         self.assertNotIn("Z2", findings[0].message)
 
 
+class ToolChangeTests(unittest.TestCase):
+    """The turret indexes with the tool clear of the part, judged as before
+    M30: in front of the face and of what was cut, or after a G28/G30. From
+    the original dry-run idea (docs/PLAN.md, step D)."""
+
+    CUT = "G00 X40. Z2.\nG01 Z-20. F0.2\n"
+
+    def found(self, code, snippet=False):
+        return rules(LintEngine(make_cfg()).run_all(code, snippet=snippet),
+                     "RETRACT_BEFORE_TOOL_CHANGE")
+
+    def test_a_tool_change_beside_the_part_is_found(self):
+        # Pulled out in X alone: beside the part at Z-20.
+        findings = self.found("T0101\n" + self.CUT + "G00 X60.\nT0202\nM30")
+
+        self.assertEqual([(f.line, f.severity, f.token) for f in findings],
+                         [(5, "ERROR", "T0202")])
+        self.assertIn("At the change to T0202 the tool still stands at the part: it is at "
+                      "Z-20, and with no STOCK comment the face is taken at the work zero, Z0.",
+                      findings[0].message)
+        self.assertNotIn("same block", findings[0].message)
+
+    def test_in_front_of_the_part_or_after_a_reference_return_is_clear(self):
+        for retract in ("G00 Z50.\nX200.", "G00 X200. Z50.", "G00 Z0.5", "G28 U0 W0",
+                        "G30 U0 W0\nM05"):
+            with self.subTest(retract=retract):
+                self.assertEqual(self.found(f"T0101\n{self.CUT}{retract}\nT0202\nM30"), [])
+
+    def test_the_face_of_the_stock_and_what_was_cut_count(self):
+        faced = "(STOCK D50 L80 Z3)\nT0101\nG00 X52. Z1.\nG01 X-1. F0.2\nG00 Z2.\nT0202\nM30"
+        self.assertEqual(len(self.found(faced)), 1)
+        self.assertEqual(self.found(faced.replace("G00 Z2.", "G00 Z5.")), [])
+        # Faced at Z1 without a comment: the part stands to Z1.
+        self.assertIn("it is at Z0.5, and the program cuts at Z1 (line 3)",
+                      self.found(faced.replace("(STOCK D50 L80 Z3)\n", "")
+                                 .replace("G00 Z2.", "G00 Z0.5"))[0].message)
+
+    def test_roughing_then_finishing_with_the_next_tool_is_clear(self):
+        # G71 with one tool, G70 with the next: the T stands where G71 came
+        # back to, the cycle's start point in front of the face.
+        code = (TheFaceTests.ROUGH.replace("G70 P10 Q20\n", "") + "T0202\nG70 P10 Q20\n"
+                "G00 X100. Z50.\nM30")
+        self.assertEqual(self.found("T0101\n" + code), [])
+
+    def test_a_move_after_the_reference_return_is_judged(self):
+        found = self.found("T0101\n" + self.CUT + "G28 U0 W0\nG00 X30. Z-10.\nT0202\nM30")
+
+        self.assertEqual([f.line for f in found], [6])
+
+    def test_a_reference_return_in_the_t_block_is_no_retract(self):
+        # The control alarms on it (PS0245); the tool has not left.
+        self.assertEqual([f.line for f in self.found("T0101\n" + self.CUT + "G28 U0 W0 T0202\n"
+                                                     "M30")], [4])
+
+    def test_the_t_block_s_own_move_comes_too_late(self):
+        found = self.found("T0101\n" + self.CUT + "G00 X200. Z50. T0202\nM30")
+
+        self.assertEqual([f.line for f in found], [4])
+        self.assertIn("it is at Z-20", found[0].message)
+        self.assertIn("The same block moves the tool", found[0].message)
+        # Retracted first, the T on the way to the next cut is clear.
+        self.assertEqual(self.found("T0101\n" + self.CUT + "G00 X200. Z50.\n"
+                                    "G00 X42. Z2. T0202\nM30"), [])
+
+    def test_only_a_t_that_indexes_is_judged(self):
+        # T0100 cancels tool 1's offset, T0 selects no tool: neither turns
+        # the turret. Before anything is cut the parser does not know where
+        # the tool is: it starts at the work zero, on the face.
+        self.assertEqual(self.found("T0101\n" + self.CUT + "G00 X60.\nT0100\nM30"), [])
+        self.assertEqual(self.found("T0101\n" + self.CUT + "G00 X60.\nT0000\nM30"), [])
+        self.assertEqual(self.found("T0101\nG00 X60. Z-20.\nT0202\nM30"), [])
+        # After T0100 tool 1 is still in; T0202 called twice indexes once.
+        self.assertEqual([f.line for f in self.found("T0101\n" + self.CUT + "G00 X60.\n"
+                                                     "T0100\nT0202\nM30")], [6])
+        self.assertEqual([f.line for f in self.found("T0101\n" + self.CUT + "G00 X60.\n"
+                                                     "T0202\nT0202\nM30")], [5])
+
+    def test_a_piece_of_a_program_is_judged_too(self):
+        # Nothing about it needs the whole program: the cut and the change
+        # are both in the piece.
+        self.assertEqual(len(self.found(self.CUT + "G00 X60.\nT0202\n", snippet=True)), 1)
+
+    def test_the_sample_programs_change_tools_clear_of_the_part(self):
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "programs")
+        for name in sorted(os.listdir(folder)):
+            with self.subTest(program=name):
+                with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                    self.assertEqual(self.found(handle.read()), [])
+
+
 class ProgramEndTests(unittest.TestCase):
     """A whole program ends; a piece of one need not. What follows the end is
     never run, so it is no fault of the program -- but it is said."""

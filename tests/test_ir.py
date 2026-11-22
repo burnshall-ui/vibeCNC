@@ -69,6 +69,15 @@ class WhatHoldsForEveryProgramTests(unittest.TestCase):
                     self.assertAlmostEqual(before.end[0], after.start[0], places=9)
                     self.assertAlmostEqual(before.end[1], after.start[1], places=9)
 
+    def test_the_moves_come_in_the_order_of_their_lines(self):
+        # A cycle's moves carry the cycle's line, a G70 too, though it runs
+        # contour blocks further up. So the moves before a line are the ones
+        # the tool made before it: the tool change rule relies on that.
+        for name, code in self.programs():
+            with self.subTest(program=name):
+                lines = [m.line for m in parse(code)[0].toolpath.moves]
+                self.assertEqual(lines, sorted(lines))
+
     def test_an_arc_runs_on_its_circle(self):
         # The centre is absolute and X a diameter: both ends lie at the radius
         # from it, measured in radius space.

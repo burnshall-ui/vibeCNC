@@ -38,6 +38,10 @@
   is the one of the `(STOCK ...)` comment, or Z0 without one, or further out where the
   program cuts further out. A cycle's start point in front of the face counts as
   retracted; beside the part it does not.
+- Before a tool change (`T`): the same, in blocks before the `T`. The linter checks
+  where the tool stands when the turret indexes: in front of the face and of what
+  was cut so far, or after a `G28`/`G30`. Out in `X` alone, beside the part, is not
+  clear. How much room the turret needs is the machine's; the linter does not know it.
 - A program ends with `M30` (or `M02`). Nothing after the end is run.
 - Do not change cooling air or signals at the end if they are marked "invariant".
 

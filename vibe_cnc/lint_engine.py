@@ -274,10 +274,12 @@ class LintEngine:
                                  hint="Cancel compensation with G40 before the program ends."))
 
         # 7) Geometry the parser could not make sense of, moves into the
-        #    chuck, and where the tool stands when the program ends
+        #    chuck, and where the tool stands when the turret indexes and
+        #    when the program ends
         parser, failure = self._parse(code)
         if parser is not None:
             finds.extend(self._parser_findings(parser))
+            finds.extend(self._tool_change_findings(parser, lines))
             if not snippet:
                 finds.extend(self._retract_findings(parser, lines))
         else:
@@ -530,12 +532,85 @@ class LintEngine:
         end = parser.program_end
         if end is None or end["code"] == "M99":
             return []
+        moves = parser.toolpath.moves
+        front = self._front(parser, moves)
+        if front is None or end["z"] > front[0] + 1e-9:
+            return []                   # nothing cut, or clear of it
+        last_move = max((move.line for move in moves), default=0)
+        if self._returned_home(lines, last_move, end["line"]):
+            return []
+        code = end["code"]
+        return [self._f(end["line"], ERROR, "RETRACT_BEFORE_M30",
+                        f"Before {code} the tool still stands at the part: it ends at "
+                        f"Z{end['z']:g}, and {front[1]}.",
+                        hint=f"Before {code}, move Z to a safe plane in front of the part, "
+                             "then retract X (or G28 U0 W0).")]
+
+    def _tool_change_findings(self, parser, lines) -> List[Diagnostic]:
+        """The turret indexes with the tool clear of the part.
+
+        Clear as before M30 (see _retract_findings): in front of the face and
+        of everything cut so far, or after a G28/G30 since the last move. How
+        much room the turret needs to swing depends on the machine, which the
+        simulator does not know; this only says the tool is out of the part.
+        A tool left beside the part, retracted in X alone, is not clear.
+
+        A T word that keeps the tool -- T0100 after T0101, the offset
+        cancelled -- or selects tool 0 indexes nothing and is not judged. Nor
+        is a change before anything was cut: there is nothing to stand clear
+        of yet, and the parser does not know where the tool stands until the
+        program moves it.
+
+        Where the block that calls the tool also moves it, the tool is judged
+        where the block starts. When the turret indexes is up to the machine
+        builder (B-64604EN-1/01, 5.1.3); it may be before the move is done.
+        A G28 or G30 in the T block itself is no retract: the control alarms
+        (PS0245, 5.1.5).
+        """
         toolpath = parser.toolpath
-        # (z, line) of every point a cut reaches -- every move but a rapid:
-        # where each straight move ends, and every point of an arc after its
-        # first. In the order the tool makes them, so a tie names the first.
+        finds = []
+        tool = None
+        for change in toolpath.tool_changes:
+            if change.tool in (0, tool):
+                continue
+            tool = change.tool
+            # The parser reads the T before the block's move, and a cycle's
+            # moves carry the cycle's line, so these are the moves made before
+            # the turret indexes.
+            moves = [move for move in toolpath.moves if move.line < change.line]
+            front = self._front(parser, moves)
+            z = change.at[1]
+            if front is None or z > front[0] + 1e-9:
+                continue
+            last_move = max((move.line for move in moves), default=0)
+            if self._returned_home(lines, last_move, change.line - 1):
+                continue
+            called = self._T_WORD.search(self._strip_comments(lines[change.line - 1]))
+            word = called.group(0).upper() if called else f"T{change.tool:02d}"
+            moving = any(move.line == change.line for move in toolpath.moves)
+            also = (" The same block moves the tool, and the turret may index before that "
+                    "move is done." if moving else "")
+            finds.append(self._f(change.line, ERROR, "RETRACT_BEFORE_TOOL_CHANGE",
+                                 f"At the change to {word} the tool still stands at the part: "
+                                 f"it is at Z{z:g}, and {front[1]}.{also}",
+                                 token=word,
+                                 hint=f"Before {word}, move Z to a safe plane in front of the "
+                                      "part, then X to the tool change position (or G28 U0 W0), "
+                                      "each in a block before the T."))
+        return finds
+
+    @staticmethod
+    def _front(parser, moves):
+        """(z, why) of what a tool clear of the part stands in front of after
+        these moves: the face, or further out where they cut further out; why
+        says which. None when none of them cuts.
+
+        A cut reaches every point a move but a rapid ends at, and every point
+        of an arc after its first. In the order the tool makes them, so a tie
+        names the first.
+        """
         reached = []
-        for move in toolpath.moves:
+        for move in moves:
             if move.purpose == "rapid":
                 continue
             if isinstance(move, Arc):
@@ -543,32 +618,24 @@ class LintEngine:
             else:
                 reached.append((move.end[1], move.line))
         if not reached:
-            return []                   # nothing cut, nothing to stand clear of
-        stock = toolpath.stock
+            return None                 # nothing cut, nothing to stand clear of
+        stock = parser.toolpath.stock
         face = stock.z_front if stock else 0.0
         cut_z, cut_line = max(reached, key=lambda point: point[0])
-        front = max(face, cut_z)
-        if end["z"] > front + 1e-9:
-            return []
-        # The reference return moves the tool off to the machine's home; the
-        # parser does not follow it there, so it is read from the code: a
-        # G28 or G30 after the last move drawn.
-        last_move = max((move.line for move in toolpath.moves), default=0)
-        if any(self._G28_G30.search(self._strip_comments(lines[i]))
-               for i in range(last_move, end["line"])):
-            return []
-        code = end["code"]
         if cut_z >= face - 1e-9:
-            why = f"the program cuts at Z{cut_z:g} (line {cut_line})"
-        elif stock:
-            why = f"the face of the blank (STOCK comment) is at Z{face:g}"
-        else:
-            why = "with no STOCK comment the face is taken at the work zero, Z0"
-        return [self._f(end["line"], ERROR, "RETRACT_BEFORE_M30",
-                        f"Before {code} the tool still stands at the part: it ends at "
-                        f"Z{end['z']:g}, and {why}.",
-                        hint=f"Before {code}, move Z to a safe plane in front of the part, "
-                             "then retract X (or G28 U0 W0).")]
+            return cut_z, f"the program cuts at Z{cut_z:g} (line {cut_line})"
+        if stock:
+            return face, f"the face of the blank (STOCK comment) is at Z{face:g}"
+        return face, "with no STOCK comment the face is taken at the work zero, Z0"
+
+    def _returned_home(self, lines, after: int, upto: int) -> bool:
+        """A G28 or G30 on a line after `after`, up to `upto` (line numbers).
+
+        The reference return moves the tool off to the machine's home; the
+        parser does not follow it there, so it is read from the code.
+        """
+        return any(self._G28_G30.search(self._strip_comments(lines[i]))
+                   for i in range(after, upto))
 
     def _parser_findings(self, parser) -> List[Diagnostic]:
         """Warnings the parser records while building the toolpaths, and the

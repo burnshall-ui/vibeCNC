@@ -39,9 +39,9 @@ system A), with a rule-based checker and optional AI review and generation.
   into the moves they make. G32 threading and G41/G42 nose radius
   compensation are drawn as well.
 - **Linter**: header, units and work offset; G50 before G96; spindle start;
-  retract before M30; decimal points and value ranges in cycle words; the
-  contour rules of G70–G73; protected M-codes. Every finding has a severity and
-  a stable rule id, and most a suggested fix.
+  retract before M30 and before a tool change; decimal points and value
+  ranges in cycle words; the contour rules of G70–G73; protected M-codes.
+  Every finding has a severity and a stable rule id, and most a suggested fix.
 - **AI, optional**: reviews the program in the editor against the shop rules,
   or writes G-code from a request. A generated draft is linted and the
   findings are sent back for correction, up to three times. Works with Claude,
