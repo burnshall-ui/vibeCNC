@@ -114,10 +114,27 @@ class BodyTests(unittest.TestCase):
             with self.subTest(d_mm=value):
                 self.assertEqual(body_for({"type": "drill", "d_mm": value}), NO_BODY)
 
-    def test_tools_whose_cut_is_a_width_or_a_profile_cut_nothing(self):
-        for kind in ("groove", "parting", "thread_form"):
+    def test_a_grooving_or_parting_tool_is_a_blade_its_width_wide(self):
+        # Set on its corner towards the chuck, without a tip number: the
+        # blade reaches from there towards the face.
+        for kind in ("groove", "parting"):
             with self.subTest(type=kind):
-                self.assertEqual(body_for({"type": kind, "nose_direction": 2}), NO_BODY)
+                self.assertEqual(body_for({"type": kind, "width_mm": 3.0}),
+                                 Body('blade', towards=1, width=3.0))
+                self.assertEqual(body_for({"type": kind, "width_mm": 3.0, "nose_direction": 0}),
+                                 Body('blade', towards=1, width=3.0))
+
+    def test_a_blade_without_a_usable_width_cuts_nothing(self):
+        for value in (None, "", 0, -3, "nan", "inf"):
+            with self.subTest(width_mm=value):
+                self.assertEqual(body_for({"type": "groove", "width_mm": value}), NO_BODY)
+
+    def test_a_form_insert_or_a_thread_tool_cuts_nothing(self):
+        # A grooving insert set by its tip number is a form insert: its
+        # profile is not in the table. Nor is a thread tool's.
+        self.assertEqual(body_for({"type": "groove", "width_mm": 3.0, "nose_direction": 2}),
+                         NO_BODY)
+        self.assertEqual(body_for({"type": "thread_form", "nose_direction": 2}), NO_BODY)
 
     def test_no_tool_cuts_nothing(self):
         self.assertEqual(body_for(None), NO_BODY)
@@ -237,6 +254,68 @@ class TurningTests(unittest.TestCase):
         ((first, stop),) = model.pieces()
         self.assertEqual(first, 0)
         self.assertAlmostEqual(model.z_back + stop * model.cell, -30.0, delta=model.cell)
+
+
+class GrooveTests(unittest.TestCase):
+    BLADE = Body('blade', towards=1, width=3.0)
+
+    def test_a_plunge_cuts_the_blade_s_width_towards_the_face(self):
+        model = blank()
+        model.cut((42.0, -10.0), (30.0, -10.0), self.BLADE)
+
+        # From the programmed corner at Z-10 to Z-7, down to D30.
+        for z in (-9.9, -8.5, -7.1):
+            self.assertEqual(model.at(z), (0.0, 30.0), z)
+        for z in (-10.1, -6.9):
+            self.assertEqual(model.at(z), (0.0, 40.0), z)
+
+    def test_a_blade_moving_out_and_along_follows_its_lowest_point(self):
+        # From D30 at Z-10 out to D40 at Z-15: the slice at Z-9 is covered
+        # while the corner runs from Z-10 to Z-12, lowest at the start.
+        model = blank()
+        model.cut((30.0, -10.0), (40.0, -15.0), self.BLADE)
+
+        self.assertAlmostEqual(model.at(-9.0)[1], 30.0, delta=SLICE)
+        # At Z-12 the corner covers it from Z-12 to Z-15: D34 at its lowest.
+        self.assertAlmostEqual(model.at(-12.0)[1], 34.0, delta=SLICE * 4)
+        self.assertEqual(model.at(-16.0), (0.0, 40.0))
+
+    def test_a_blade_going_in_towards_the_chuck_reaches_back_its_width(self):
+        # From D40 at Z-10 in to D30 at Z-15: the slice at Z-9 is covered
+        # while the corner runs from Z-10 to Z-12, deepest at Z-12, D36.
+        model = blank()
+        model.cut((40.0, -10.0), (30.0, -15.0), self.BLADE)
+
+        self.assertAlmostEqual(model.at(-9.0)[1], 36.0, delta=SLICE * 4)
+        self.assertAlmostEqual(model.at(-14.0)[1], 30.0, delta=SLICE * 4)
+
+    def test_along_the_axis_alone_a_blade_cuts_nothing(self):
+        # A face groove, or turning sideways: the slices hold neither.
+        model = blank()
+        model.cut((26.0, 2.0), (26.0, -2.0), self.BLADE)
+
+        self.assertEqual(model.at(-1.0), (0.0, 40.0))
+
+    def test_parting_off_leaves_two_pieces(self):
+        model = blank()
+        model.cut((42.0, -30.0), (-1.0, -30.0), self.BLADE)
+
+        self.assertIsNone(model.at(-28.5))
+        self.assertEqual(model.at(-30.1), (0.0, 40.0))
+        self.assertEqual(model.at(-26.9), (0.0, 40.0))
+        self.assertEqual(len(model.pieces()), 2)
+
+    def test_g75_cuts_a_groove_from_its_plunges(self):
+        # O0004: G75 from X32 Z-20 to X25 Z-25 in Z steps of 2.5, a 3 wide
+        # blade set on its chuck side corner: Z-25 to Z-17 at D25.
+        code = ("(STOCK D32 L50)\nT0707\nG00 X32. Z-20.\nG75 R0.3\n"
+                "G75 X25. Z-25. P500 Q2500 F0.05\nG00 X100.")
+        model = played(code, tools={7: {"t": 7, "type": "groove", "width_mm": 3.0}})
+
+        for z in (-24.9, -21.0, -17.1):
+            self.assertEqual(model.at(z), (0.0, 25.0), z)
+        for z in (-25.1, -16.9):
+            self.assertEqual(model.at(z), (0.0, 32.0), z)
 
 
 class BoreTests(unittest.TestCase):

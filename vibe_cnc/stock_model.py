@@ -8,12 +8,16 @@
 #
 # A turned part is the same all the way round, so it is described by one slice
 # per cell along Z: material from an inner radius (the bore, 0 without one) out
-# to an outer radius. That covers turning, facing, boring and drilling. A face
-# groove leaves material on both sides of the tool and does not fit in it; a
-# radial groove would, but the tool table gives no width to cut it with. Groove,
-# parting and thread tools therefore remove nothing here. Their paths are still
-# drawn, and so are the thread passes of G76 and G92, which would otherwise turn
-# the thread down to its root diameter.
+# to an outer radius. That covers turning, facing, boring, drilling and a
+# radial groove. A grooving or parting tool with a width in tools.json is a
+# blade that wide, set on its corner towards the chuck, as the shop measures
+# it. A face groove leaves material on both sides of the tool and does not fit
+# in the slices, so a blade moving along the axis alone removes nothing: that
+# is a face groove, or the blade turning sideways, and the table does not say
+# which. A blade without a width, a form insert set by its tip number, and the
+# thread tools remove nothing either. Their paths are still drawn, and so are
+# the thread passes of G76 and G92, which would otherwise turn the thread down
+# to its root diameter.
 #
 # A tool removes what its body passes through. Where the body is comes from the
 # tip number in tools.json: it lies on the side of the programmed point that the
@@ -50,8 +54,10 @@ MIN_CELL = 0.02
 MAX_CELLS = 2000
 # Chords per arc, as the parser samples them for its own contour work.
 ARC_STEPS = 24
-# Tool types whose cut depends on a width or profile the table does not have.
-UNMODELLED_TYPES = ('groove', 'parting', 'thread')
+# Tool types whose cut is a blade's width: tools.json's width_mm.
+BLADE_TYPES = ('groove', 'parting')
+# Tool types whose cut depends on a profile the table does not have.
+UNMODELLED_TYPES = ('thread',)
 # The moves that cut, by purpose; an arc is a cut. Rapids and thread passes
 # do not, see above.
 CUTTING_PURPOSES = ('cut', 'finish')
@@ -63,8 +69,9 @@ class Body:
 
     kind is 'outer' for a body that reaches away from the centre line (an OD
     tool), 'inner' for one that reaches towards it (a boring bar), 'drill' for
-    a drill on the centre line `radius` wide, and 'none' when it is not known --
-    such a tool removes nothing here.
+    a drill on the centre line `radius` wide, 'blade' for a grooving or parting
+    blade `width` wide that reaches away from the centre line, and 'none' when
+    it is not known -- such a tool removes nothing here.
 
     towards is +1 when the body reaches back towards +Z, away from the chuck,
     which is the tool that cuts towards the chuck; -1 the other way round.
@@ -76,6 +83,7 @@ class Body:
     towards: int = 1
     trailing_deg: float = 0.0
     radius: float = 0.0
+    width: float = 0.0
 
 
 NO_BODY = Body('none')
@@ -94,6 +102,8 @@ def body_for(tool) -> Body:
         if not math.isfinite(diameter) or diameter <= 0:
             return NO_BODY
         return Body('drill', radius=diameter / 2.0)
+    if kind.startswith(BLADE_TYPES):
+        return _blade(tool)
     if kind.startswith(UNMODELLED_TYPES):
         return NO_BODY
     out, back = NOSE_OFFSETS[nose_direction_of(tool)]
@@ -104,6 +114,22 @@ def body_for(tool) -> Body:
     shape = turning_tool(tool)
     return Body('outer' if out > 0 else 'inner', towards=1 if back > 0 else -1,
                 trailing_deg=shape.trailing_deg if shape is not None else 0.0)
+
+
+def _blade(tool) -> Body:
+    """A simple grooving or parting tool: a blade width_mm wide on the
+    outside, programmed on its corner towards the chuck, so it reaches from
+    there towards the face. The shop sets such a tool without a tip number;
+    one with a tip number is a form insert, which is not modelled."""
+    if nose_direction_of(tool) != 0:
+        return NO_BODY
+    try:
+        width = float(tool.get('width_mm'))
+    except (TypeError, ValueError):
+        return NO_BODY
+    if not math.isfinite(width) or width <= 0:
+        return NO_BODY
+    return Body('blade', towards=1, width=width)
 
 
 class StockModel:
@@ -132,41 +158,48 @@ class StockModel:
         """
         if body.kind in ('outer', 'inner'):
             self._sweep(start, end, body)
+        elif body.kind == 'blade':
+            # Along the axis alone a blade cuts a face groove or turns
+            # sideways; neither is modelled (see the top of this file).
+            if abs(start[0] - end[0]) > 1e-9:
+                self._sweep(start, end, body)
         elif body.kind == 'drill':
             self._drill(start, end, body.radius)
 
-    def _cells_from(self, back, towards):
-        """The cells the body can reach from a tip at `back` (= towards * Z)."""
+    def _cells_between(self, low, high, towards):
+        """The cells at u = towards * Z from low to high."""
         if towards > 0:
-            return range(bisect.bisect_left(self.z, back), len(self.z))
-        return range(0, bisect.bisect_right(self.z, -back))
+            return range(bisect.bisect_left(self.z, low), bisect.bisect_right(self.z, high))
+        return range(bisect.bisect_left(self.z, -high), bisect.bisect_right(self.z, -low))
 
     def _sweep(self, start, end, body):
-        """A quadrant body along a straight move.
+        """A quadrant body, or a blade, along a straight move.
 
         Worked in a frame where the body reaches towards +u (u = towards * Z),
-        so it covers a cell at u from every point of the move at or before u.
-        The edge it leaves there is the radius of such a point, moved by the
-        trailing edge for every millimetre the cell lies behind it. That is
-        linear along the move, so it is lowest (or, inside, highest) at one
-        end of the part of the move that reaches the cell -- one of its two
-        ends, or where it crosses u.
+        so it covers a cell at u from every point of the move at or before u
+        -- a blade only from those at most its width before. The edge it
+        leaves there is the radius of such a point, moved by the trailing
+        edge for every millimetre the cell lies behind it. That is linear
+        along the move, so it is lowest (or, inside, highest) at one end of
+        the part of the move that reaches the cell -- one of its two ends, or
+        where it crosses u, or for a blade u less its width.
         """
         s = body.towards
         ra, ua = start[0] / 2.0, s * start[1]
         rb, ub = end[0] / 2.0, s * end[1]
         slope = math.tan(math.radians(body.trailing_deg))
-        outer = body.kind == 'outer'
+        outer = body.kind != 'inner'
+        width = body.width if body.kind == 'blade' else math.inf
 
-        for i in self._cells_from(min(ua, ub), s):
+        for i in self._cells_between(min(ua, ub), max(ua, ub) + width, s):
             u = s * self.z[i]
-            reach = []
-            if ua <= u:
-                reach.append((ra, ua))
-            if ub <= u:
-                reach.append((rb, ub))
-            if (ua - u) * (ub - u) < 0:
-                reach.append((ra + (rb - ra) * (u - ua) / (ub - ua), u))
+            low = u - width
+            reach = [(r, up) for r, up in ((ra, ua), (rb, ub)) if low <= up <= u]
+            for bound in (u, low):
+                if (ua - bound) * (ub - bound) < 0:
+                    reach.append((ra + (rb - ra) * (bound - ua) / (ub - ua), bound))
+            if not reach:
+                continue
             if outer:
                 edge = min(r + (u - up) * slope for r, up in reach)
                 if edge < self.outer[i]:

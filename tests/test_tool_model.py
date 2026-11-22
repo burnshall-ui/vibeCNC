@@ -251,3 +251,49 @@ class ToolEditorNoseDirectionTests(unittest.TestCase):
         dialog = self._dialog(tool_num=1)
 
         self.assertIsNone(dialog.nose_dir_combo.currentData())
+
+
+class ToolEditorWidthTests(unittest.TestCase):
+    """A grooving blade's width goes through the editor. The dialog builds
+    the record from its fields, so a field it did not show was lost on Save."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._patch = patch.object(tool_data, "TOOLS_JSON",
+                                   os.path.join(self._tmp.name, "tools.json"))
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        payload = {"tool_table": [{"t": 7, "name": "Groove ORing", "type": "groove",
+                                   "width_mm": 3.0},
+                                  {"t": 1, "name": "CNMG Außen", "insert_radius_mm": 0.8}]}
+        tool_data.save_tools_json(payload)
+        self.model = tool_model.ToolModel()
+
+    def _dialog(self, tool_num):
+        from vibe_cnc.dialogs.tool_editor import ToolEditorDialog
+        dialog = ToolEditorDialog(self.model, tool_num)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def test_a_stored_width_comes_back_and_is_saved_again(self):
+        dialog = self._dialog(7)
+        self.assertEqual(dialog.width_input.value(), 3.0)
+
+        dialog.save_tool()
+
+        self.assertEqual(self.model.get_tool_info(7)["width_mm"], 3.0)
+
+    def test_a_width_is_written_and_none_writes_no_field(self):
+        dialog = self._dialog(1)
+        dialog.save_tool()
+        self.assertNotIn("width_mm", self.model.get_tool_info(1))
+
+        dialog = self._dialog(1)
+        dialog.width_input.setValue(4.0)
+        dialog.save_tool()
+        self.assertEqual(self.model.get_tool_info(1)["width_mm"], 4.0)

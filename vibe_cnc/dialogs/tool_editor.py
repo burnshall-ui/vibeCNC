@@ -57,6 +57,15 @@ class ToolEditorDialog(QDialog):
         self.d_mm_input.setSpecialValueText("(empty)")
         form.addRow("Diameter (d):", self.d_mm_input)
 
+        # What a grooving or parting blade cuts; the simulation takes the
+        # corner towards the chuck as the programmed point.
+        self.width_input = QDoubleSpinBox()
+        self.width_input.setRange(0, 99)
+        self.width_input.setDecimals(2)
+        self.width_input.setSuffix(" mm")
+        self.width_input.setSpecialValueText("(empty)")
+        form.addRow("Width (groove):", self.width_input)
+
         self.insert_radius_input = QDoubleSpinBox()
         self.insert_radius_input.setRange(0, 99)
         self.insert_radius_input.setDecimals(2)
@@ -150,6 +159,7 @@ class ToolEditorDialog(QDialog):
             self.type_combo.setCurrentIndex(index)
 
         self.d_mm_input.setValue(tool_data.get('d_mm', 0))
+        self.width_input.setValue(tool_data.get('width_mm', 0))
         self.insert_radius_input.setValue(tool_data.get('insert_radius_mm', 0))
         self.holder_input.setText(tool_data.get('holder', ''))
 
@@ -186,6 +196,8 @@ class ToolEditorDialog(QDialog):
         # Optional fields
         if self.d_mm_input.value() > 0:
             tool_data["d_mm"] = self.d_mm_input.value()
+        if self.width_input.value() > 0:
+            tool_data["width_mm"] = self.width_input.value()
         if self.insert_radius_input.value() > 0:
             tool_data["insert_radius_mm"] = self.insert_radius_input.value()
         if self.holder_input.text().strip():

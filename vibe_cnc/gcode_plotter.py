@@ -24,7 +24,7 @@ from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.arc_geometry import arc_thetas, sample_arc
 from vibe_cnc.ir import Arc, Move
 from vibe_cnc.stock_model import StockPlayback, body_for, tool_at
-from vibe_cnc.tool_shape import drill_outline, turning_outline, turning_tool
+from vibe_cnc.tool_shape import blade_outline, drill_outline, turning_outline, turning_tool
 
 # The look: graphite under the part, and Fanuc yellow (`ui.fanuc_yellow` in
 # config.yaml) for the move being made and nothing else, so it stays a signal.
@@ -66,7 +66,7 @@ STEEL = np.array([0.47, 0.52, 0.58])
 SHOULDER_MIN = 1.0
 
 # The tool, where the playback has it: holder, insert with a yellow edge, the
-# screw that holds it; or the drill.
+# screw that holds it; a grooving blade in its holder; or the drill.
 HOLDER_FILL = '#343B45'
 HOLDER_EDGE = '#6A7482'
 INSERT_FILL = '#20242B'
@@ -970,6 +970,15 @@ class GCodePlotterWidget(QWidget):
             artists.append(patches.Ellipse((hz, 2.0 * hr), 2.0 * radius, 4.0 * radius,
                                            facecolor=SCREW_FILL, edgecolor=SCREW_EDGE,
                                            linewidth=1.0, zorder=8.1))
+        elif body.kind == 'blade':
+            outline = blade_outline(body.width)
+            artists.append(patches.Polygon(plotted(outline['holder']), closed=True,
+                                           facecolor=HOLDER_FILL, edgecolor=HOLDER_EDGE,
+                                           linewidth=1.0, zorder=7.8, gid='holder'))
+            artists.append(patches.Polygon(plotted(outline['insert']), closed=True,
+                                           facecolor=INSERT_FILL, edgecolor=accent,
+                                           linewidth=1.3, joinstyle='round', zorder=8,
+                                           gid='insert'))
         elif body.kind == 'drill':
             artists.append(patches.Polygon(plotted(drill_outline(2.0 * body.radius)),
                                            closed=True, facecolor=DRILL_FILL, edgecolor=accent,

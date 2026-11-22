@@ -259,7 +259,8 @@ class PlotViewTests(unittest.TestCase):
 
     TOOLED = {1: {"type": "turn_rough", "nose_direction": 2, "holder": "PCLNR2525",
                   "name": "CNMG1204P-S External", "insert_radius_mm": 0.8},
-              5: {"type": "drill", "d_mm": 8.2}}
+              5: {"type": "drill", "d_mm": 8.2},
+              7: {"type": "groove", "width_mm": 3.0}}
 
     def tooled(self, code):
         widget = GCodePlotterWidget(COLORS, chuck_z=-1000.0)
@@ -307,6 +308,17 @@ class PlotViewTests(unittest.TestCase):
         (drill,) = self.drawn_with(widget, 'drill')
         self.assertAlmostEqual(self.corner(drill)[0], -20.0)
         self.assertEqual(self.drawn_with(widget, 'insert'), [])
+
+    def test_a_grooving_blade_is_drawn_from_its_chuck_side_corner(self):
+        widget = self.tooled("T0707\nG00 X42. Z-10.\nG01 X30. F0.05\nG00 X42.")
+
+        widget.set_live_max_line(3)
+
+        (insert,) = self.drawn_with(widget, 'insert')
+        z, x = self.corner(insert)
+        self.assertAlmostEqual(z, -10.0, delta=0.01)
+        self.assertAlmostEqual(x, 30.0, delta=0.01)
+        self.assertTrue(self.drawn_with(widget, 'holder'))
 
     def test_a_tool_whose_codes_say_too_little_is_not_drawn(self):
         widget = self.turned()          # tip number only, no holder

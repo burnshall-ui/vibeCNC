@@ -3,8 +3,8 @@ import math
 import unittest
 
 from vibe_cnc.stock_model import Body, body_for
-from vibe_cnc.tool_shape import (TurningTool, drill_outline, holder_code, insert_code,
-                                 turning_outline, turning_tool)
+from vibe_cnc.tool_shape import (TurningTool, blade_outline, drill_outline, holder_code,
+                                 insert_code, turning_outline, turning_tool)
 
 # T01 and T11 as tools.json has them.
 OD = {"t": 1, "name": "CNMG1204P-S External", "type": "turn_rough",
@@ -101,6 +101,27 @@ class OutlineTests(unittest.TestCase):
         nose_end, trail_end = insert[12], insert[13]
         rise = math.degrees(math.atan2(trail_end[1] - nose_end[1], trail_end[0] - nose_end[0]))
         self.assertAlmostEqual(rise, 5.0, places=6)
+
+
+class BladeTests(unittest.TestCase):
+    def test_the_insert_is_the_width_from_the_chuck_side_corner_towards_the_face(self):
+        insert = blade_outline(3.0)['insert']
+
+        self.assertEqual(insert[0], (0.0, 0.0))
+        self.assertEqual((min(dz for dz, _dr in insert), max(dz for dz, _dr in insert)),
+                         (0.0, 3.0))
+        self.assertEqual(min(dr for _dz, dr in insert), 0.0)
+
+    def test_the_holder_sits_above_the_tip_and_keeps_the_chuck_side_clear(self):
+        outline = blade_outline(3.0)
+
+        self.assertGreater(min(dr for _dz, dr in outline['holder']), 0.0)
+        self.assertGreaterEqual(min(dz for dz, _dr in outline['holder']), 0.0)
+        # The blade is narrower than the insert, so it does not rub the groove.
+        neck = [dz for dz, dr in outline['holder']
+                if dr <= max(dr for _dz, dr in outline['insert'])]
+        self.assertGreater(min(neck), 0.0)
+        self.assertLess(max(neck), 3.0)
 
 
 class DrillTests(unittest.TestCase):

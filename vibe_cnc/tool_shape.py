@@ -18,6 +18,10 @@
 # simulation falls back on a ring for the tool and a square shoulder for the
 # stock: drawing a guess would look like knowledge.
 #
+# A simple grooving or parting tool has no ISO code to read; its width in
+# tools.json is what it cuts, and stock_model says how it is set. Its blade is
+# drawn that wide; how far it reaches and the holder are only a picture.
+#
 # Geometry is in millimetres, (dz, dr) from the programmed point: Z along the
 # axis, r the radius (not the diameter). The programmed point is the
 # imaginary tool nose, where the tangents along Z and along X to the nose
@@ -184,6 +188,21 @@ def turning_outline(tool: TurningTool, arc_points=12) -> dict:
 
     hole = (place([middle])[0], 0.2 * length)
     return {'insert': place(insert), 'holder': place(holder), 'hole': hole}
+
+
+def blade_outline(width: float, shank: float = DEFAULT_SHANK_MM) -> dict:
+    """A grooving blade `width` wide on the outside, programmed on its corner
+    towards the chuck: the insert from that corner towards the face and out,
+    and the holder above it, its shank running out square to the axis on the
+    side away from the chuck. (dz, dr) polygons, like turning_outline's."""
+    reach = min(max(4.0 * width, 8.0), 20.0)
+    blade = 0.8 * width
+    edge = (width - blade) / 2.0
+    insert = [(0.0, 0.0), (width, 0.0), (width, reach), (0.0, reach)]
+    holder = [(edge, 0.5 * reach), (edge + blade, 0.5 * reach), (edge + blade, reach + 2.0),
+              (edge + shank, reach + 2.0 + shank - blade), (edge + shank, 6.0 * shank),
+              (edge, 6.0 * shank)]
+    return {'insert': insert, 'holder': holder}
 
 
 def drill_outline(diameter: float, length: float = None) -> list:
