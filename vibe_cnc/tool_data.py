@@ -6,6 +6,7 @@
 # table whenever Qt was absent. The parser then compensated with a nose radius
 # of zero and the lint engine reported every tool's radius as missing.
 import json
+import math
 import os
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -124,6 +125,28 @@ def nose_direction_of(tool: dict) -> int:
     except (AttributeError, TypeError, ValueError):
         return 0
     return direction if direction in NOSE_OFFSETS else 0
+
+
+# Tool types that cut a blade's width, width_mm in the record.
+BLADE_TYPES = ("groove", "parting")
+
+
+def blade_width(tool):
+    """The width in mm of a simple grooving or parting blade, or None.
+
+    None for any other tool, for one without a usable width_mm, and for one
+    set by a tip number: the shop sets a simple blade without one, on its
+    corner towards the chuck, so a tip number means a form insert.
+    """
+    if not tool or not str(tool.get("type") or "").lower().startswith(BLADE_TYPES):
+        return None
+    if nose_direction_of(tool) != 0:
+        return None
+    try:
+        width = float(tool.get("width_mm"))
+    except (TypeError, ValueError):
+        return None
+    return width if math.isfinite(width) and width > 0 else None
 
 
 def nose_offset(direction: int, radius: float) -> tuple:

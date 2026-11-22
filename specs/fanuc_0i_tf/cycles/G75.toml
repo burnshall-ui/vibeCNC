@@ -62,7 +62,7 @@ verified = false
 manual = "4.2.6"
 
 [[assumption]]
-text = "The width of the tool is not drawn: the path is that of the point the tool is set on."
+text = "The path drawn is that of the point the tool is set on. A grooving tool with width_mm in tools.json is set on its corner towards the chuck; the playback draws and cuts it that wide, and a step Q wider than it leaves a ring standing between two plunges (GROOVE_STEP_TOO_WIDE)."
 verified = false
 
 [[assumption]]

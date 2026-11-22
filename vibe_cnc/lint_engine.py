@@ -266,6 +266,9 @@ class LintEngine:
             if self._G40.search(code_ln):
                 comp_active = False
 
+        # 6b) A grooving cycle that steps further than its blade is wide.
+        finds.extend(self._groove_step_findings(lines, tool_map))
+
         # Open compensation at program end. A snippet may leave it on: the
         # program it goes into cancels it.
         if comp_active and not snippet:
@@ -397,6 +400,48 @@ class LintEngine:
     # Every address word but G and N, the number as written: P1.5, Q3., Q.4.
     _CYCLE_WORD = re.compile(r'(?<![A-Z])([A-FH-MO-Z])([-+]?(?:\d+\.?\d*|\.\d+))',
                              re.IGNORECASE)
+
+    def _groove_step_findings(self, lines, tools) -> List[Diagnostic]:
+        """A grooving cycle that steps further than its blade is wide.
+
+        G75 plunges, steps Q along Z and plunges again; G74 does the same into
+        the face, stepping P in X. A step wider than the blade leaves a ring
+        standing between two plunges. Judged where the tool is a blade with a
+        width in tools.json (tool_data.blade_width), on the block that steps:
+        a G75 with Z or W, a G74 with X or U. A WARNING, not an ERROR: grooves
+        set apart at that pitch on purpose are a use of the cycle too.
+        """
+        from .tool_data import blade_width
+        found = []
+        tool = None
+        for i, ln in enumerate(lines):
+            code = self._strip_comments(ln)
+            called = self._T_WORD.search(code)
+            if called:
+                tool = int(called.group(1)) // 100
+            cycle = self._CYCLE_BLOCK.search(code)
+            if cycle is None or cycle.group(1) not in ("74", "75"):
+                continue
+            words = {m.group(1).upper(): m.group(2) for m in self._CYCLE_WORD.finditer(code)}
+            g = f"G{cycle.group(1)}"
+            letter, along, axis = ("Q", "ZW", "Z") if g == "G75" else ("P", "XU", "X, a radius,")
+            text = words.get(letter)
+            # A pointed step is the decimal point rule's.
+            if text is None or "." in text or not any(a in words for a in along):
+                continue
+            width = blade_width(tools.get(tool))
+            step = float(text) / 1000.0
+            if width is None or step <= width + 1e-9:
+                continue
+            found.append(self._f(
+                i + 1, WARNING, "GROOVE_STEP_TOO_WIDE",
+                f"{g}: {letter}{text} steps {step:g} mm in {axis}, more than the {width:g} mm "
+                f"blade of T{tool:02d}: {step - width:g} mm is left standing between two "
+                "plunges.",
+                token=f"{letter}{text}", related_code=g,
+                hint=f"Step at most the blade's width ({letter}{round(width * 1000)}), a "
+                     "little less to overlap; if separate grooves are meant, leave it."))
+        return found
 
     def _card_findings(self, line_no: int, line: str) -> List[Diagnostic]:
         """The words of one G70-G76 block, against the card of its cycle.

@@ -453,6 +453,60 @@ class LintEngineNoseDirectionTests(unittest.TestCase):
         self.assertIn("insert_radius_mm", findings[0].message)
 
 
+class GrooveStepTests(unittest.TestCase):
+    """A grooving cycle that steps further than its blade is wide leaves a
+    ring standing between two plunges. The blade's width is tools.json's."""
+
+    BLADE = {"t": 7, "type": "groove", "width_mm": 3.0}
+    G75 = "T0707\nG00 X32. Z-20.\nG75 R0.3\nG75 X25. Z-30. P500 Q{q} F0.05\n"
+
+    def found(self, code, tool=BLADE):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "tools.json")
+            with patch.object(tool_data, "TOOLS_JSON", path):
+                tool_data.save_tools_json({"tool_table": [tool]})
+                findings = LintEngine(make_cfg()).run_all(code, snippet=True)
+        return rules(findings, "GROOVE_STEP_TOO_WIDE")
+
+    def test_a_step_wider_than_the_blade_is_found(self):
+        findings = self.found(self.G75.format(q=4000))
+
+        self.assertEqual([(f.line, f.severity, f.token) for f in findings],
+                         [(4, "WARNING", "Q4000")])
+        self.assertIn("G75: Q4000 steps 4 mm in Z, more than the 3 mm blade of T07: 1 mm is "
+                      "left standing between two plunges.", findings[0].message)
+        self.assertIn("Q3000", findings[0].hint)
+
+    def test_a_step_up_to_the_width_is_not(self):
+        for q in (2500, 3000):
+            with self.subTest(q=q):
+                self.assertEqual(self.found(self.G75.format(q=q)), [])
+
+    def test_a_face_groove_steps_p_in_x(self):
+        code = "T0707\nG00 X26. Z2.\nG74 R0.3\nG74 X10. Z-2. P{p} Q1000 F0.05\n"
+
+        self.assertEqual([f.token for f in self.found(code.format(p=3500))], ["P3500"])
+        self.assertEqual(self.found(code.format(p=1500)), [])
+
+    def test_only_a_cycle_that_steps_is_judged(self):
+        # One plunge: no Z in the G75, no X in the G74 (a hole).
+        self.assertEqual(self.found("T0707\nG00 X32. Z-20.\nG75 X25. P500 Q4000 F0.05\n"), [])
+        self.assertEqual(self.found("T0707\nG00 X0. Z2.\nG74 Z-20. P4000 Q5000 F0.1\n"), [])
+
+    def test_only_a_blade_with_a_width_is_judged(self):
+        code = self.G75.format(q=4000)
+        for tool in ({"t": 7, "type": "groove"},
+                     {"t": 7, "type": "groove", "width_mm": 3.0, "nose_direction": 2},
+                     {"t": 7, "type": "turn_rough", "width_mm": 3.0}):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.found(code, tool), [])
+        self.assertEqual(self.found(code.replace("T0707", "T0101")), [])
+
+    def test_a_pointed_step_is_left_to_the_decimal_point_rule(self):
+        # Q4000. is a fault of its own; the control stops before it steps.
+        self.assertEqual(self.found(self.G75.format(q="4000.")), [])
+
+
 class LintEngineCycleDecimalPointTests(unittest.TestCase):
     """P and Q of G70-G76 take no decimal point; the parser would draw them anyway."""
 

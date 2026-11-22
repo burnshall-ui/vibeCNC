@@ -136,7 +136,7 @@ Severity follows the consequence:
 | Severity | Meaning | Rules |
 |---|---|---|
 | ERROR | the control alarms, the machine can crash, or a shop safety rule breaks | decimal point in P/Q of G70–G76; cycle blocks missing or no contour; an arc that cannot be made; feed or depth of cut zero; G50 S not before G96; a protected M-code commented out; at M30 the tool not in front of what was cut; no program end (whole programs only); a tool change with the tool not in front of what was cut; **chuck collision** (it used to show only in the plot); a cut or a cycle before the spindle runs (whole programs only); header without **G40** or without **G21**; an arc too tight for the tool nose; from the manual: a G70–G73 contour whose first block has no G00/G01 of its own or (G71, G72) does not move its axis, G40/G41/G42 between P and Q, a block number P or Q names that occurs twice, G76 P fields out of range, a G76 allowance not below the thread height |
-| WARNING | a shop rule about form | rest of the header (G18, G80, G97), work offset G54, the other G41/G42 checks, too many cycle passes, code after the program end, G41/G42 still on in G74–G76 |
+| WARNING | a shop rule about form | rest of the header (G18, G80, G97), work offset G54, the other G41/G42 checks, too many cycle passes, code after the program end, G41/G42 still on in G74–G76, a G74/G75 step wider than the grooving blade |
 | INFO | a hint without a finding | the G76 "check F/S/R" heuristic |
 
 `lint_clean` means no ERROR and no WARNING.

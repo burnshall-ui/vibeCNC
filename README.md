@@ -40,7 +40,8 @@ system A), with a rule-based checker and optional AI review and generation.
   compensation are drawn as well.
 - **Linter**: header, units and work offset; G50 before G96; spindle start;
   retract before M30 and before a tool change; decimal points and value
-  ranges in cycle words; the contour rules of G70–G73; protected M-codes.
+  ranges in cycle words; the contour rules of G70–G73; the step of G74/G75
+  against the grooving blade's width; protected M-codes.
   Every finding has a severity and a stable rule id, and most a suggested fix.
 - **AI, optional**: reviews the program in the editor against the shop rules,
   or writes G-code from a request. A generated draft is linted and the

@@ -28,6 +28,9 @@
   55, 30, 29, 00; the finishing allowance `R` is smaller than the thread height
   `P` of the second block.
 - `G74`, `G75`, `G76`: no tool nose radius compensation; `G40` before the cycle.
+- `G74`, `G75`: the step between plunges (`P` in G74, `Q` in G75) is at most the
+  grooving blade's width (`width_mm` in the tool table), or a ring stays standing
+  between them. Grooves set apart on purpose are the exception.
 - `G4` dwell: ≤ 5 s without a comment, otherwise document it.
 
 ## Safe sequence

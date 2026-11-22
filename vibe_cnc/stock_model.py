@@ -40,7 +40,7 @@ from dataclasses import dataclass
 
 from .arc_geometry import sample_arc
 from .ir import Arc, Stock, Toolpath
-from .tool_data import NOSE_OFFSETS, nose_direction_of
+from .tool_data import BLADE_TYPES, NOSE_OFFSETS, blade_width, nose_direction_of
 from .tool_shape import turning_tool
 
 # A twist drill's usual point. tools.json has no point angle.
@@ -54,8 +54,6 @@ MIN_CELL = 0.02
 MAX_CELLS = 2000
 # Chords per arc, as the parser samples them for its own contour work.
 ARC_STEPS = 24
-# Tool types whose cut is a blade's width: tools.json's width_mm.
-BLADE_TYPES = ('groove', 'parting')
 # Tool types whose cut depends on a profile the table does not have.
 UNMODELLED_TYPES = ('thread',)
 # The moves that cut, by purpose; an arc is a cut. Rapids and thread passes
@@ -103,7 +101,8 @@ def body_for(tool) -> Body:
             return NO_BODY
         return Body('drill', radius=diameter / 2.0)
     if kind.startswith(BLADE_TYPES):
-        return _blade(tool)
+        width = blade_width(tool)
+        return NO_BODY if width is None else Body('blade', towards=1, width=width)
     if kind.startswith(UNMODELLED_TYPES):
         return NO_BODY
     out, back = NOSE_OFFSETS[nose_direction_of(tool)]
@@ -114,22 +113,6 @@ def body_for(tool) -> Body:
     shape = turning_tool(tool)
     return Body('outer' if out > 0 else 'inner', towards=1 if back > 0 else -1,
                 trailing_deg=shape.trailing_deg if shape is not None else 0.0)
-
-
-def _blade(tool) -> Body:
-    """A simple grooving or parting tool: a blade width_mm wide on the
-    outside, programmed on its corner towards the chuck, so it reaches from
-    there towards the face. The shop sets such a tool without a tip number;
-    one with a tip number is a form insert, which is not modelled."""
-    if nose_direction_of(tool) != 0:
-        return NO_BODY
-    try:
-        width = float(tool.get('width_mm'))
-    except (TypeError, ValueError):
-        return NO_BODY
-    if not math.isfinite(width) or width <= 0:
-        return NO_BODY
-    return Body('blade', towards=1, width=width)
 
 
 class StockModel:
