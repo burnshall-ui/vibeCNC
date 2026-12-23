@@ -28,6 +28,15 @@ system A), with a rule-based checker and optional AI review and generation.
   and the stock is cut as it goes, shown as a half section: hatched above the
   centre line, the turned part below it. Moves ahead are drawn faint, the
   move being made in yellow. Moves into the chuck are reported.
+- **3D Orbit**: drag to rotate, right-drag to pan and scroll to zoom at
+  the pointer. Double-click or press Fit to reset. Side and Face give axial
+  and end views. Path overlays the full program. Return with 2D Section.
+  Add a stock comment such as `(STOCK D50 L80 Z0)` to see the workpiece.
+  Without it the view shows the path. Requires OpenGL 3.3 (EGL on Linux).
+  The view revolves the same stock slices after each completed move and
+  smooths fine ramps for display. Tool thickness is illustrative. Check
+  chuck warnings and precise sections in 2D. 3D does not model the chuck
+  or add any collision checks.
 - **Position display and timeline**: above the simulation X and Z, the tool,
   spindle speed and feed (under G96 the speed at the tool's diameter) and the
   modal codes in force; below it the program as a band to jump around in,

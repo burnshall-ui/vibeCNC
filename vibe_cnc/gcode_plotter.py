@@ -3,7 +3,7 @@ import math
 import hashlib
 import time
 import numpy as np
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QMenu
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QMenu, QHBoxLayout, QPushButton
 from PyQt6.QtCore import QTimer, pyqtSignal, Qt
 from PyQt6.QtGui import QCursor
 import matplotlib
@@ -212,7 +212,41 @@ class GCodePlotterWidget(QWidget):
         # Layout
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.canvas)
+        toolbar = QWidget()
+        toolbar.setObjectName("OrbitBar")
+        toolbar.setStyleSheet("""
+            QWidget#OrbitBar { background: #101c29; }
+            QWidget#OrbitBar QPushButton {
+                color: #b6cada; background: #192b3d; border: 1px solid #33495f;
+                border-radius: 4px; padding: 4px 11px; font-weight: bold;
+            }
+            QWidget#OrbitBar QPushButton:hover { border-color: #69d6f7; }
+            QWidget#OrbitBar QPushButton:checked { color: #61ddff; background: #13384b; }
+        """)
+        bar = QHBoxLayout(toolbar)
+        bar.setContentsMargins(6, 5, 6, 5)
+        self.orbit = None
+        self.mode_button = QPushButton("3D Orbit")
+        self.mode_button.setCheckable(True)
+        self.mode_button.toggled.connect(self._toggle_orbit)
+        bar.addWidget(self.mode_button)
+        self.orbit_controls = QWidget()
+        controls = QHBoxLayout(self.orbit_controls)
+        controls.setContentsMargins(0, 0, 0, 0)
+        for label, angles in [('Fit', (32, 19)), ('Side', (0, 0)), ('Face', (90, 0))]:
+            button = QPushButton(label)
+            button.clicked.connect(lambda _, a=angles: self.orbit.reset(*a))
+            controls.addWidget(button)
+        self.path_button = QPushButton("Path")
+        self.path_button.setCheckable(True)
+        self.path_button.toggled.connect(self._show_path)
+        controls.addWidget(self.path_button)
+        self.orbit_controls.hide()
+        bar.addWidget(self.orbit_controls)
+        bar.addStretch()
+        layout.setSpacing(0)
+        layout.addWidget(toolbar)
+        layout.addWidget(self.canvas, 1)
 
         # Update-Timer (Debounce for live update)
         self.update_timer = QTimer()
@@ -223,6 +257,22 @@ class GCodePlotterWidget(QWidget):
         # Initial-Plot
         self._setup_plot()
         self._draw_empty()
+
+    def _toggle_orbit(self, enabled):
+        if enabled and self.orbit is None:
+            from .orbit_view import OrbitView
+            self.orbit = OrbitView(self)
+            self.layout().addWidget(self.orbit, 1)
+        self.mode_button.setText("2D Section" if enabled else "3D Orbit")
+        self.orbit_controls.setVisible(enabled)
+        self.canvas.setVisible(not enabled)
+        self.orbit.setVisible(enabled)
+        if not enabled:
+            self.canvas.draw_idle()
+
+    def _show_path(self, enabled):
+        self.orbit.paths = enabled
+        self.orbit.update()
 
     def _setup_plot(self):
         """Configures the plot layout: graphite, quiet axes, grid underneath."""
@@ -319,6 +369,8 @@ class GCodePlotterWidget(QWidget):
         """Stops the timers before the widgets they fire into go away."""
         self.update_timer.stop()
         self._stop_glide()
+        if self.orbit:
+            self.orbit.shutdown()
 
     def _draw_chuck(self):
         """Draws the chuck zone the collision check actually uses.
@@ -808,6 +860,8 @@ class GCodePlotterWidget(QWidget):
                                for change in self.toolpath.tool_changes)
         self._drill_lines = self._lines_drilled()
 
+        if self.orbit:
+            self.orbit.update()
         if not self._draw_scene():
             self._draw_empty()
             self.parsed.emit()
@@ -857,6 +911,9 @@ class GCodePlotterWidget(QWidget):
 
     def _render_scene(self):
         """Redraws the scene and the motion over the saved static layer."""
+        if self.orbit and self.mode_button.isChecked():
+            self.orbit.update()
+            return
         if self._static_bg is None or not self.canvas.isVisible():
             self.canvas.draw_idle()
             return
@@ -868,6 +925,9 @@ class GCodePlotterWidget(QWidget):
 
     def _render_motion(self):
         """Redraws only the motion over the saved scene."""
+        if self.orbit and self.mode_button.isChecked():
+            self.orbit.update()
+            return
         if self._scene_bg is None or not self.canvas.isVisible():
             self.canvas.draw_idle()
             return
