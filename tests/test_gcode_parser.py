@@ -803,6 +803,68 @@ class GCodeParserRoughingExpansionTests(unittest.TestCase):
         self.assertEqual(cuts[1][:2], [(20.0, 1.0), (21.0, 1.5)])
         self.assertNotIn([(20.0, 1.0), (21.0, 1.5)], [s[:2] for s in paths["rapid"]])
 
+    def test_a_bore_that_ends_at_the_start_diameter_is_roughed(self):
+        # Issue #4: U-0.4 moves the last contour point from Ø20 to Ø19.6, below
+        # the start, and the bore was taken for outside turning: no passes.
+        source = "\n".join([
+            "G00 X20. Z2.",
+            "G71 U1.5 R0.5",
+            "G71 P10 Q20 U-0.4 W0.1 F0.2",
+            "N10 G00 X40.",
+            "G01 Z-15.",
+            "X30. Z-20.",
+            "Z-30.",
+            "N20 X20.",
+        ])
+        parser, paths = self._parse(source)
+
+        # Six passes outwards, then the two diameters of the contour itself.
+        self.assertEqual(self._layers(paths),
+                         [23.0, 26.0, 29.0, 32.0, 35.0, 38.0, 39.6, 29.6])
+        # Ø32 meets the taper between (Ø39.6, Z-14.9) and (Ø29.6, Z-19.9):
+        # 7.6 of the 10 mm fall, so 3.8 of the 5 mm run.
+        stopped = [s for s in paths["cut"] if s[0][0] == 32.0][0]
+        self.assertAlmostEqual(stopped[1][1], -18.7, places=9)
+        self.assertEqual(parser.warnings, [])
+
+    def test_a_groove_that_begins_at_the_stock_diameter_is_roughed_inwards(self):
+        # Type II. U0.4 puts the first contour point at Ø50.4, above the start:
+        # the direction must not be read off the shifted contour. At Ø50 the
+        # first point is level with the start, and the next one decides.
+        for start, layers in ((50.2, [47.2, 44.2, 41.2]), (50.0, [47.0, 44.0, 41.0])):
+            with self.subTest(start=start):
+                _parser, paths = self._parse("\n".join([
+                    f"G00 X{start} Z2.",
+                    "G71 U1.5 R0.5",
+                    "G71 P10 Q20 U0.4 W0.1 F0.2",
+                    "N10 G00 X50. Z-10.",
+                    "G01 X40. Z-15.",
+                    "Z-25.",
+                    "N20 X50. Z-30.",
+                ]))
+
+                found = self._layers(paths)
+                self.assertEqual(len(found), 4)      # and the groove's bottom
+                for diameter, expected in zip(found, layers + [40.4]):
+                    self.assertAlmostEqual(diameter, expected, places=9)
+
+    def test_g72_towards_the_face_is_roughed_when_it_ends_at_the_start(self):
+        # The same in Z: the cycle starts behind the shoulder at Z-50 and steps
+        # towards the face, and W-0.1 moves the last contour point to Z-50.1.
+        _parser, paths = self._parse("\n".join([
+            "G00 X52. Z-50.",
+            "G72 W2.0 R0.5",
+            "G72 P10 Q20 U0.4 W-0.1 F0.2",
+            "N10 G00 Z-20.",
+            "G01 X40.",
+            "Z-30.",
+            "X20.",
+            "N20 Z-50.",
+        ]))
+
+        levels = [s[0][1] for s in paths["cut"] if s[0][1] == s[1][1]]
+        self.assertEqual(levels, [float(z) for z in range(-48, -20, 2)] + [-20.1, -30.1])
+
     def test_a_cycle_without_a_depth_of_cut_is_reported(self):
         parser, paths = self._parse(
             self.ROUGHING.replace("G71 U1.5 R0.5\n", ""))

@@ -668,8 +668,14 @@ class GCodeParser:
         # Which way the passes march, and which way they cut, is read off the
         # contour rather than off the sign of the allowance: turning outside
         # goes down in diameter, boring goes up, and the contour says which.
+        # What counts is where it goes from the start point, A to A' in
+        # B-64604EN-1/01, 4.2.1 -- on the programmed contour: the allowance
+        # can move a point that is level with the start past it. A first point
+        # level with the start says nothing, so the next one that is not does.
+        toward = next((point[level] - start[level] for point in contour
+                       if abs(point[level] - start[level]) > 1e-6), 0.0)
         levels = [point[level] for point in rough]
-        far = min(levels) if min(levels) < start[level] else max(levels)
+        far = min(levels) if toward < 0.0 else max(levels)
         # U of the first block is a depth in radius, so a G71 layer is twice
         # that in diameter. G72 steps along Z, where the word means itself.
         step = self.cycle_depth * (2.0 if level == 0 else 1.0)
