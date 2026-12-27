@@ -1,4 +1,5 @@
-# gcode_plotter.py — 2D workpiece visualization for Fanuc lathes
+"""Lathe toolpath rendering and the editor's FANUC text adapter."""
+
 import math
 import time
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QMenu
@@ -22,7 +23,7 @@ from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
 from vibe_cnc.plot_stock import draw_blank, draw_material
-from vibe_cnc.plot_geometry import closest_line, fit_bounds, fit_limits
+from vibe_cnc.plot_geometry import closest_line, fit_bounds, fit_limits, origin_label
 from vibe_cnc.stock_model import StockPlayback, body_for
 from vibe_cnc.plot_tools import ToolLayer, draw_tool_changes
 
@@ -58,8 +59,8 @@ ARC_CHORDS = 24
 ORIGIN_MARK = Path.make_compound_path(Path.wedge(0, 90), Path.wedge(180, 270))
 
 
-class GCodePlotterWidget(QWidget):
-    """2D visualization for turned parts with Matplotlib"""
+class ToolpathPlotWidget(QWidget):
+    """Render a completed ProgramAnalysis in millimetres, with X as diameter."""
 
     line_clicked = pyqtSignal(int)  # Signal: Line was clicked
     # A program was parsed and drawn: its moves are in toolpath and its full
@@ -70,28 +71,14 @@ class GCodePlotterWidget(QWidget):
     # the kind of the move being made: its purpose ('rapid', 'cut', ...), or 'arc'.
     motion = pyqtSignal(float, float, int, float, str)
 
-    def __init__(self, colors: dict, chuck_z: float = -5.0,
-                 chuck_diameter: float = None, parent=None, *,
-                 tools=None, tools_available: bool | None = None):
+    def __init__(self, colors: dict, parent=None):
         super().__init__(parent)
         self.colors = colors
-        self.parser = GCodeParser(chuck_z=chuck_z, chuck_diameter=chuck_diameter, tools=tools)
-        if tools_available is not None:
-            self.parser.tools_available = tools_available
-        self.analysis = ProgramAnalysis(
-            source=None,
-            chuck_z=self.parser.chuck_z,
-            chuck_diameter=self.parser.chuck_diameter,
-            tool_items=dict(self.parser.tool_items),
-            tools_available=self.parser.tools_available,
-        )
+        self.accent = colors.get('ACCENT', colors.get('FANUC_YELLOW', '#FFC800'))
+        self.analysis = ProgramAnalysis()
         self.current_line = None
-        # What the parser made of the program (ir.Toolpath), None until a
-        # program is parsed, and the chuck collisions it found.
         self.toolpath = None
         self._collisions = ()
-        self.highlight_artist = None  # Red marker for current line
-        self._drawn_code = None
         self._last_xlim = None  # Last X-limits for zoom stabilization
         self._last_ylim = None  # Last Y-limits for zoom stabilization
         self._manual_zoom = False  # Flag: User zoomed manually
@@ -113,16 +100,6 @@ class GCodePlotterWidget(QWidget):
         # Half section: the part's view drawn below the centre line too. It
         # doubles the height the part needs; the right-click menu turns it off.
         self.mirror = True
-        # The layers (see _draw_scene): the artists of the scene by key, the
-        # moves drawn as made, the two saved backgrounds, the yellow move.
-        self._scene = {}
-        self._done_moves = set()
-        self._ahead_for = None
-        self._tools_shown = None
-        self._stock_drawn = None
-        self._static_bg = None
-        self._scene_bg = None
-        self._glow = []
         # A move running its course: see _start_glide. 50 frames a second at most.
         self._glide = None
         self._glide_timer = QTimer(self)
@@ -134,6 +111,7 @@ class GCodePlotterWidget(QWidget):
         self.canvas = FigureCanvasQTAgg(self.fig)
         self.canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.ax = self.fig.add_subplot(111)
+        self._layout_size = None
 
         # Mouse Events
         self.canvas.mpl_connect('scroll_event', self._on_scroll)
@@ -148,14 +126,6 @@ class GCodePlotterWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.canvas)
 
-        # Update-Timer (Debounce for live update)
-        self.update_timer = QTimer()
-        self.update_timer.setSingleShot(True)
-        self.update_timer.timeout.connect(self._do_update)
-        self.pending_code = None
-
-        # Initial-Plot
-        self._setup_plot()
         self._draw_empty()
 
     def _setup_plot(self):
@@ -176,19 +146,32 @@ class GCodePlotterWidget(QWidget):
         self.ax.spines['left'].set_color(SPINE)
         self.ax.spines['top'].set_visible(False)
         self.ax.spines['right'].set_visible(False)
-        self.fig.tight_layout()
+        # Repeated tight_layout calls can shift the axes even for identical
+        # limits. Labels are fixed, so only a new canvas size needs a layout.
+        size = tuple(self.fig.bbox.size)
+        if self._layout_size != size:
+            self.fig.tight_layout()
+            self._layout_size = size
 
-    def _draw_empty(self):
-        """Shows empty plot with hint text"""
+    def _clear_axes(self):
+        """Discard all artists and caches together when rebuilding the view."""
         self._stop_glide()
         self.ax.clear()
         self._scene = {}
+        self._done_moves = set()
+        self._ahead_for = None
+        self._tools_shown = None
+        self._stock_drawn = None
         self._glow = []
-        self._tools = ToolLayer(self.ax, self.analysis.tool_items, self.colors['FANUC_YELLOW'])
+        self._tools = ToolLayer(self.ax, self.analysis.tool_items, self.accent)
         self.highlight_artist = None
+        self._origin_text = None
         self._invalidate()
         self._setup_plot()
-        self.ax.text(0.5, 0.5, 'No Toolpaths\n(G00/G01 with X/Z)',
+
+    def _draw_empty(self):
+        self._clear_axes()
+        self.ax.text(0.5, 0.5, 'No toolpath or stock',
                      ha='center', va='center', color='#555', fontsize=10,
                      transform=self.ax.transAxes)
         self.ax.set_xlim(-50, 10)
@@ -239,14 +222,8 @@ class GCodePlotterWidget(QWidget):
         """Keeps the picture to scale when the panel changes shape."""
         self._apply_view()
 
-    def update_plot(self):
-        """Starts delayed update (150ms debounce)"""
-        self.update_timer.stop()
-        self.update_timer.start(150)  # Shortened to 150ms (from 500ms) thanks to caching
-
     def shutdown(self):
-        """Stops the timers before the widgets they fire into go away."""
-        self.update_timer.stop()
+        """Stop the motion timer before the view goes away."""
         self._stop_glide()
 
     def _draw_chuck(self):
@@ -340,37 +317,21 @@ class GCodePlotterWidget(QWidget):
     #           over a copy of the scene many times a second while a move
     #           glides.
 
-    def _draw_scene(self) -> bool:
-        """Clears the axes and builds every layer for the program as parsed.
-
-        Return whether the program has a path or blank to draw.
-        """
-        self._stop_glide()
-        self.ax.clear()
-        self._scene = {}
-        self._done_moves = set()
-        self._ahead_for = None
-        self._tools_shown = None
-        self._stock_drawn = None
-        self._tools = ToolLayer(self.ax, self.analysis.tool_items, self.colors['FANUC_YELLOW'])
-        self._invalidate()
-        self.highlight_artist = None  # Invalid after clear() - will be recreated
-        self._setup_plot()
-
+    def _draw_scene(self):
+        """Build the static, scene and motion layers for this snapshot."""
+        self._clear_axes()
         draw_blank(self.ax, self.toolpath.stock, self.mirror, LABEL)
         self._draw_chuck()
         self._put('centre', [self.ax.axhline(0.0, color=CENTRE_LINE, linewidth=0.8,
                                              linestyle=(0, (14, 3, 2, 3)), zorder=0.8)])
         self._put('origin', self._draw_origin())
         self._glow = [self.ax.add_collection(
-            LineCollection([], colors=self.colors['FANUC_YELLOW'], alpha=alpha,
+            LineCollection([], colors=self.accent, alpha=alpha,
                            linewidths=width, zorder=6, capstyle='round'), autolim=False)
             for width, alpha in ((7.0, 0.16), (2.2, 1.0))]
         for collection in self._glow:
             collection.set_animated(True)
         self._sync_scene()
-
-        return bool(self.toolpath.moves or self.toolpath.compensated or self.toolpath.stock)
 
     def _put(self, key, artists):
         """Files artists in the scene layer under `key`."""
@@ -392,6 +353,8 @@ class GCodePlotterWidget(QWidget):
         when the cut changed it.
         """
         toolpath = self.toolpath
+        if self._origin_text is not None:
+            self._origin_text.set_text('   ' + origin_label(self.analysis, self.live_max_line))
         done = set(range(self._moves_reached()))
 
         for i in self._done_moves - done:
@@ -509,8 +472,9 @@ class GCodePlotterWidget(QWidget):
                                markeredgecolor=MARKER, markeredgewidth=1.1, zorder=7)
         artists += self.ax.plot(0, 0, marker=ORIGIN_MARK, markersize=9, color=MARKER,
                                 markeredgewidth=0, zorder=7.1)
-        artists.append(self.ax.text(0, 0, '   G54', color=AXIS_TEXT, fontsize=8, va='top',
-                                    zorder=7, clip_on=True))
+        self._origin_text = self.ax.text(0, 0, '', color=AXIS_TEXT, fontsize=8, va='top',
+                                         zorder=7, clip_on=True)
+        artists.append(self._origin_text)
         return artists
 
     def _fit_view(self):
@@ -522,16 +486,13 @@ class GCodePlotterWidget(QWidget):
                     bounds, self._last_xlim, self._last_ylim)
         self._apply_view()
 
-    def _do_update(self):
-        """Performs the actual plot update"""
-        if self.pending_code is None or self.pending_code == self._drawn_code:
-            return
-
-        # Parse G-Code
-        self.analysis = self.parser.analyze(self.pending_code)
-        self.toolpath = self.analysis.toolpath
-        self._collisions = self.analysis.collisions
-        self._drawn_code = self.pending_code
+    def set_analysis(self, analysis: ProgramAnalysis):
+        """Load a completed snapshot and start with the entire path visible."""
+        self.live_max_line = None
+        self.live_step = None
+        self.analysis = analysis
+        self.toolpath = analysis.toolpath
+        self._collisions = analysis.collisions
         self.playback = PlaybackIndex(self.toolpath)
         # Straight collisions refer to the original move by identity.
         self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)
@@ -545,9 +506,11 @@ class GCodePlotterWidget(QWidget):
 
     def _redraw(self):
         """Refresh the picture without rebuilding the active playback index."""
-        if not self._draw_scene():
+        path = self.toolpath
+        if not (path.moves or path.compensated or path.stock):
             self._draw_empty()
             return
+        self._draw_scene()
         self._fit_view()
         self._update_motion()
         self.canvas.draw_idle()
@@ -825,9 +788,7 @@ class GCodePlotterWidget(QWidget):
         # tolerates, so the old limits would otherwise survive the reset.
         self._last_xlim = None
         self._last_ylim = None
-        if self.pending_code != self._drawn_code:
-            self._do_update()
-        elif self.toolpath is not None:
+        if self.toolpath is not None:
             self._redraw()
 
     def _show_view_menu(self):
@@ -918,30 +879,6 @@ class GCodePlotterWidget(QWidget):
         self._draw_highlight()
         self._render_motion()
 
-    def set_tools(self, tools: dict, *, available: bool | None = None):
-        """Invalidate compensation, tool outlines and stock after a library edit."""
-        self.parser.source = None
-        self.parser.analysis = None
-        self.parser.tool_items = tools
-        if available is not None:
-            self.parser.tools_available = available
-        self.analysis = ProgramAnalysis(
-            source=None,
-            chuck_z=self.parser.chuck_z,
-            chuck_diameter=self.parser.chuck_diameter,
-            tool_items=dict(tools),
-            tools_available=self.parser.tools_available,
-        )
-        self._drawn_code = None
-        self._do_update()
-
-    def set_gcode(self, gcode: str):
-        """Sets G-code and updates plot immediately"""
-        self.pending_code = gcode
-        self._do_update()
-
-    update_plot_immediate = set_gcode
-
     def set_live_max_line(self, line_num: int, glide_ms: int = 0):
         """Sets the maximum line for live drawing (only draws up to this line)
 
@@ -953,6 +890,8 @@ class GCodePlotterWidget(QWidget):
             self.live_max_line = line_num
             self.live_step = None
             self._advance(glide_ms)
+        elif glide_ms == 0:
+            self._finish_glide()
 
     def clear_live_max_line(self):
         """Removes the live drawing limit (all lines will be drawn again)"""
@@ -972,6 +911,8 @@ class GCodePlotterWidget(QWidget):
             self.live_max_line = line_num
             self.live_step = step
             self._advance(glide_ms)
+        elif glide_ms == 0:
+            self._finish_glide()
 
     def _advance(self, glide_ms=0):
         """The playback moved: the scene follows, one move at a time.
@@ -1013,3 +954,69 @@ class GCodePlotterWidget(QWidget):
     def _shown(self, line: int) -> bool:
         """Whether the playback has reached this line's markers."""
         return self.live_max_line is None or line <= self.live_max_line
+
+
+class GCodePlotterWidget(ToolpathPlotWidget):
+    """Adapt the editor's FANUC source and tool library to the snapshot view."""
+
+    def __init__(self, colors: dict, chuck_z: float = -5.0,
+                 chuck_diameter: float = None, parent=None, *,
+                 tools=None, tools_available: bool | None = None):
+        super().__init__(colors, parent)
+        self.parser = GCodeParser(chuck_z=chuck_z, chuck_diameter=chuck_diameter, tools=tools)
+        if tools_available is not None:
+            self.parser.tools_available = tools_available
+        self.analysis = self._empty_analysis()
+        self.pending_code = None
+        self.update_timer = QTimer(self)
+        self.update_timer.setSingleShot(True)
+        self.update_timer.timeout.connect(self._do_update)
+
+    def _empty_analysis(self):
+        return ProgramAnalysis(
+            chuck_z=self.parser.chuck_z,
+            chuck_diameter=self.parser.chuck_diameter,
+            tool_items=dict(self.parser.tool_items),
+            tools_available=self.parser.tools_available,
+        )
+
+    def update_plot(self):
+        """Debounce editor changes."""
+        self.update_timer.start(150)
+
+    def shutdown(self):
+        self.update_timer.stop()
+        super().shutdown()
+
+    def set_analysis(self, analysis: ProgramAnalysis):
+        """A supplied snapshot owns its tool data and may use a different dialect."""
+        self.update_timer.stop()
+        self.pending_code = None
+        super().set_analysis(analysis)
+
+    def _do_update(self):
+        self.update_timer.stop()
+        if self.pending_code is None:
+            return
+        if self.analysis is self.parser.analysis and self.pending_code == self.analysis.source:
+            return
+        super().set_analysis(self.parser.analyze(self.pending_code))
+
+    def set_tools(self, tools: dict, *, available: bool | None = None):
+        """Invalidate compensation, tool outlines and stock after a library edit."""
+        self.parser.source = None
+        self.parser.analysis = None
+        self.parser.tool_items = tools
+        if available is not None:
+            self.parser.tools_available = available
+        if self.pending_code is not None:
+            self._do_update()
+        elif self.toolpath is None:
+            self.analysis = self._empty_analysis()
+
+    def set_gcode(self, gcode: str):
+        """Set source and refresh immediately."""
+        self.pending_code = gcode
+        self._do_update()
+
+    update_plot_immediate = set_gcode

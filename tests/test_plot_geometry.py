@@ -3,13 +3,23 @@ import unittest
 from dataclasses import replace
 
 from vibe_cnc.arc_geometry import arc_extrema
-from vibe_cnc.ir import Arc, Move, Stock, ToolChange, Toolpath
-from vibe_cnc.plot_geometry import closest_line, fit_bounds, fit_limits, stock_profile
+from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Stock, ToolChange, Toolpath
+from vibe_cnc.plot_geometry import closest_line, fit_bounds, fit_limits, origin_label, stock_profile
 from vibe_cnc.stock_model import StockModel
 
 
 class PlotGeometryTests(unittest.TestCase):
     quarter = Arc(1, (30., 0.), (40., -5.), (30., -5.), 5., False)
+
+    def test_origin_tracks_executed_rows_without_guessing_a_default(self):
+        analysis = ProgramAnalysis(modal={1: {}, 2: {'wcs': 'Datum A'}, 5: {'wcs': 'Datum B'}})
+        self.assertEqual(origin_label(analysis), 'X0 Z0')
+        self.assertEqual(origin_label(analysis, 0), 'X0 Z0')
+        self.assertEqual(origin_label(analysis, 1), 'X0 Z0')
+        self.assertEqual(origin_label(analysis, 4), 'Datum A')
+        self.assertEqual(origin_label(analysis, 5), 'Datum B')
+        self.assertEqual(origin_label(ProgramAnalysis()), 'X0 Z0')
+        self.assertEqual(origin_label(ProgramAnalysis(modal={1: {'wcs': 'Datum A'}})), 'Datum A')
 
     def test_click_follows_the_programmed_sweep_in_radius_space(self):
         other = Move(2, (38., -5.), (38., -50.), 'thread')

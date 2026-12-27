@@ -5,7 +5,16 @@ from dataclasses import dataclass
 from itertools import chain
 
 from .arc_geometry import arc_extrema, distance_to_arc
-from .ir import Arc, Move, Point, Toolpath
+from .ir import Arc, Move, Point, ProgramAnalysis, Toolpath
+
+
+def origin_label(analysis: ProgramAnalysis, line: int | None = None) -> str:
+    """Label programmed zero without assuming any particular work offset."""
+    if line is not None:
+        state = analysis.modal_at(line)
+        return (state or {}).get('wcs') or 'X0 Z0'
+    labels = {row['wcs'] for row in analysis.modal.values() if row.get('wcs')}
+    return labels.pop() if len(labels) == 1 else 'X0 Z0'
 
 
 def _distance_to_segment(move: Move, point: Point) -> float:

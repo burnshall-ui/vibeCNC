@@ -144,11 +144,7 @@ class PlaybackController:
 
     def modal_at(self, line: int):
         """Modal state of this row, falling back to the last executed row."""
-        modal = self.analysis.modal
-        for number in range(line, 0, -1):
-            if number in modal:
-                return modal[number]
-        return None
+        return self.analysis.modal_at(line)
 
     def seek(self, count: int) -> PlaybackFrame | None:
         """Land after count moves. The next tick continues from that boundary."""

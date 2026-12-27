@@ -50,7 +50,10 @@ vibe_cnc/
 ├── compensation.py         tool nose radius offset geometry (dialect-free)
 ├── lint_cycles.py          cycle-card and grooving blade checks
 ├── lint_machine.py         spindle, compensation and clearance checks on executed moves
-├── plot_geometry.py        automatic view bounds and zoom stability (GUI-free)
+├── gcode_plotter.py        snapshot view, playback rendering and FANUC text adapter
+├── plot_geometry.py        view bounds, hit testing, datum labels and stock profiles (GUI-free)
+├── plot_stock.py           blank, section and turned surface artists
+├── plot_tools.py           tool markers and reusable tool artists
 ├── playback.py             playback controller, timing, timeline and tool lookup (GUI-free)
 ├── ui_styles.py            Qt stylesheet and scaling for the main window
 ├── ai_worker.py            Qt worker for AI requests and queued result delivery
@@ -368,6 +371,15 @@ the Takisawa. Human review is still required before machine use.
   tool snapshot). The plotter, playback, main window and lint modules read
   that snapshot instead of reaching into `GCodeParser` internals; arc
   clearance samples arcs directly through `arc_geometry.sample_arc`.
+- `ToolpathPlotWidget.set_analysis()` accepts a completed `ProgramAnalysis`
+  directly. A new control supplies ordered moves with one-based source lines,
+  X as diameter and Z in millimetres. The editor uses `GCodePlotterWidget`
+  to parse FANUC text and refresh it after tool library changes. Reframing
+  the view reuses the loaded snapshot and playback index.
+- The datum mark uses the optional `wcs` label of the active modal state
+  during playback. The overview shows a single declared label or `X0 Z0`
+  when absent or ambiguous. The view draws programmed coordinates and
+  applies no machine work offsets.
 - `specs.py` resolves a control spec folder through `machine.control`
   (defaulting to `fanuc_0i_tf`) and rejects unknown or invalid names.
   The main window, `LintEngine`, `GCodeCompleter`, `analysis_prompt.py`

@@ -107,3 +107,11 @@ class ProgramAnalysis:
     tool_items: Mapping[int, dict] = field(default_factory=dict)
     tools_available: bool = True
 
+    def modal_at(self, line: int) -> dict | None:
+        """Return the last executed row's state, including across skipped rows."""
+        if self.modal:
+            for number in range(line, 0, -1):
+                if number in self.modal:
+                    return self.modal[number]
+        return None
+

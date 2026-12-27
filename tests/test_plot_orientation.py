@@ -21,8 +21,8 @@ from matplotlib.colors import to_hex
 from tests.old_paths import paths_of
 from vibe_cnc.arc_geometry import arc_sweep
 from vibe_cnc.gcode_parser import GCodeParser
-from vibe_cnc.ir import Arc
-from vibe_cnc.gcode_plotter import GHOST_ALPHA, PATH_COLOURS, GCodePlotterWidget
+from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Stock, Toolpath
+from vibe_cnc.gcode_plotter import GHOST_ALPHA, PATH_COLOURS, GCodePlotterWidget, ToolpathPlotWidget
 
 COLORS = {'CRT_GREEN': '#6CFF6C', 'FANUC_YELLOW': '#FFC800', 'CYAN': '#56D6FF',
           'BG_DARK': '#1A1A1A', 'WHITE': '#EDEDED'}
@@ -48,6 +48,65 @@ class PlotOrientationTests(unittest.TestCase):
 
         self.assertIn("Z", widget.ax.get_xlabel())
         self.assertIn("X", widget.ax.get_ylabel())
+
+    def test_origin_follows_the_program_and_playback(self):
+        widget = self.plotter("G57\nG00 X30. Z0.")
+
+        def labels():
+            return [text.get_text().strip() for text in widget.ax.texts]
+
+        self.assertIn('G57', labels())
+        self.assertNotIn('G54', labels())
+        widget.set_gcode("G57\nG00 X30. Z0.\nG59\nG01 Z-4. F0.2")
+        self.assertIn('X0 Z0', labels())
+        widget.set_live_max_line(3)
+        self.assertIn('G59', labels())
+        widget.set_live_max_line(2)
+        self.assertIn('G57', labels())
+        widget.clear_live_max_line()
+        self.assertIn('X0 Z0', labels())
+
+    def test_snapshot_view_accepts_geometry_without_a_text_parser(self):
+        widget = ToolpathPlotWidget({})
+        self.addCleanup(widget.deleteLater)
+        move = Move(2, (24., 0.), (24., -10.), 'cut')
+        analysis = ProgramAnalysis(source="DATUM A\nTURN", modal={2: {'wcs': 'Datum A'}},
+                                   toolpath=Toolpath((move,), stock=Stock(30., 20., 0.)),
+                                   collisions=(move,))
+        snapshots, positions = [], []
+        widget.parsed.connect(lambda: snapshots.append(widget.analysis))
+        widget.motion.connect(lambda x, z, *_: positions.append((x, z)))
+        widget.set_analysis(analysis)
+        widget.set_mirror(False)
+        self.assertEqual(snapshots, [analysis])
+        self.assertIn('Datum A', [text.get_text().strip() for text in widget.ax.texts])
+        self.assertTrue(any(line.get_label() == 'Collision!' for line in widget.ax.lines))
+        self.assertTrue(PlotViewTests.stock_patches(widget))
+        widget.set_live_max_line(0)
+        widget.set_live_max_line(2)
+        self.assertEqual(positions[-1], move.end)
+        widget.set_live_max_line(0)
+        widget.set_live_step(2, 1, glide_ms=10_000)
+        widget.set_analysis(ProgramAnalysis())
+        self.assertIsNone(widget.live_max_line)
+        self.assertIsNone(widget.live_step)
+        self.assertFalse(widget._glide_timer.isActive())
+        self.assertFalse(PlotViewTests.stock_patches(widget))
+
+    def test_external_snapshot_survives_pending_text_and_tool_refresh(self):
+        widget = self.plotter(ARCS)
+        widget.pending_code = 'G01 X14. Z-9.'
+        widget.update_plot()
+        move = Move(1, (20., 0.), (20., -2.), 'finish')
+        analysis = ProgramAnalysis(source="TURN", toolpath=Toolpath((move,)))
+        widget.set_analysis(analysis)
+        self.assertFalse(widget.update_timer.isActive())
+        widget.set_tools({})
+        self.assertIs(widget.analysis, analysis)
+        self.assertEqual(widget.toolpath.moves, (move,))
+        widget.set_gcode(ARCS)
+        self.assertIs(widget.analysis, widget.parser.analysis)
+        self.assertEqual(widget.analysis.source, ARCS)
 
     def test_a_straight_move_is_drawn_with_z_on_the_horizontal(self):
         widget = self.plotter("G00 X30. Z0.\nG01 X30. Z-40. F0.2")
@@ -813,6 +872,17 @@ class PlotPlaybackTests(unittest.TestCase):
         z, x = ring.get_xdata()[0], ring.get_ydata()[0]
         self.assertAlmostEqual(z, (start[1] + end[1]) / 2)
         self.assertAlmostEqual(x, (start[0] + end[0]) / 2)
+
+    def test_seeking_to_the_glide_target_lands_immediately(self):
+        widget = self.plotter()
+        widget.set_live_max_line(1)
+        widget.set_live_max_line(2, glide_ms=10_000)
+        widget.set_live_max_line(2)
+        self.assertEqual(widget._moves_reached(), 2)
+        widget.set_live_step(self.CALL, 1, glide_ms=10_000)
+        widget.set_live_step(self.CALL, 1)
+        self.assertEqual(widget._tool_point(), widget.step_end(self.CALL, 1))
+        self.assertFalse(widget._glide_timer.isActive())
 
     def test_the_next_step_lands_a_move_still_gliding(self):
         widget = self.plotter()
