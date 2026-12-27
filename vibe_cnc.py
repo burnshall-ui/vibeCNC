@@ -3,7 +3,7 @@ import html, os, sys, re
 from datetime import datetime
 
 from PyQt6.QtCore import Qt, QSize, QTimer, QSettings, QObject, pyqtSignal, QRunnable, QThreadPool, pyqtSlot
-from PyQt6.QtGui import QFont, QAction, QKeySequence, QCloseEvent, QShortcut
+from PyQt6.QtGui import QAction, QKeySequence, QCloseEvent, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QSplitter,
     QTableView, QTextEdit, QLineEdit, QLabel, QPushButton,
@@ -18,13 +18,12 @@ from vibe_cnc.gcode_highlighter import GCodeHighlighter, GCodeEditor, TitlePanel
 from vibe_cnc.diagnostics import blocking, errors, summary
 from vibe_cnc.lint_engine import LintEngine
 from vibe_cnc.specs import control_of, load_specs
-from vibe_cnc import verifier
+from vibe_cnc import ui_styles, verifier
 from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, cut_note, read_policies
 from vibe_cnc.ai_client import AIClient, backend_of
 from vibe_cnc.camotics_bridge import CamoticsBridge
 from vibe_cnc.gcode_plotter import GCodePlotterWidget
 from vibe_cnc.gcode_completer import install_completer
-from vibe_cnc.fonts import mono_families, mono_css
 from vibe_cnc.fold_panel import FoldPanel
 from vibe_cnc.dro_panel import DroPanel
 from vibe_cnc.timeline import Timeline
@@ -305,7 +304,7 @@ class Main(QMainWindow):
         self.setCentralWidget(root)
 
         # --- Style & Scaling ---
-        self._apply_styles()
+        self.setStyleSheet(ui_styles.stylesheet(self.cfg_colors))
         self.base_pt = self.cfg.data['ui'].get('font_base_pt', 12)
         self._apply_scaling()
 
@@ -373,116 +372,11 @@ class Main(QMainWindow):
         # UI state
         self._restore_state()
 
-    # --- Style & Scaling ---
-    def _apply_styles(self):
-        c = self.cfg_colors
-        self.setStyleSheet(f"""
-            QWidget {{ background:{c['BG_DARK']}; color:{c['WHITE']}; font-family:{mono_css()}; }}
-            QPlainTextEdit, QTextEdit {{ background:{c['BG_BLACK']}; color:{c['WHITE']}; border:1px solid #2A2A2A; }}
-            QLineEdit {{ background:{c['BG_BLACK']}; color:{c['WHITE']}; border:1px solid #2A2A2A; padding:6px; }}
-            QTableView {{ background:#111; gridline-color:#333; }}
-            QHeaderView::section {{ background:#222; color:{c['WHITE']}; border:0; padding:6px; }}
-            QTableView::item:selected {{ background: rgba(58,255,122,0.25); color:{c['WHITE']}; }}
-            QLabel#PanelTitle {{ background:{c['FANUC_YELLOW']}; color:#000; font-weight:600; padding:6px 10px; }}
-            QPushButton#Softkey {{ background:#2A2A2A; color:{c['WHITE']}; border:2px solid #444; border-radius:4px; padding:8px 10px; font-weight:bold; }}
-            QPushButton#Softkey:hover {{ background:#333; border-color:#666; }}
-            QPushButton#Softkey:pressed {{ background:#3A3A3A; }}
-            QPushButton#Softkey::menu-indicator {{ image:none; width:0px; }}
-            QPushButton:disabled {{ color:#666; background:#1E1E1E; border-color:#333; }}
-            QLabel#RowLabel {{ color:#777; font-weight:bold; padding-right:8px; }}
-            QLabel#RunState {{ background:#111; border:2px solid #333; border-radius:4px; font-weight:bold; padding:0px 8px; }}
-            QStatusBar {{ background:#1A1A1A; color:{c['CRT_GREEN']}; border-top:1px solid #333; }}
-            QPushButton#PanelTab {{ background:{c['FANUC_YELLOW']}; color:#000; font-weight:600; padding:6px 10px; border:0; }}
-            QPushButton#PanelTab:checked {{ background:{c['FANUC_YELLOW']}; }}
-            QPushButton#PanelTab:!checked {{ background:#E0B300; opacity:0.75; }}
-
-            /* Control Buttons (Fanuc-Style) */
-            QPushButton#CycleStart {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #00DD00, stop:1 #009900);
-                color: #FFF;
-                font-weight: bold;
-                border: 2px solid #00FF00;
-                border-radius: 4px;
-                padding: 8px 10px;
-            }}
-            QPushButton#CycleStart:hover {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #00FF00, stop:1 #00BB00); }}
-            QPushButton#CycleStart:pressed {{ background: #006600; border-color: #00AA00; }}
-
-            QPushButton#FeedHold {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FF9900, stop:1 #CC6600);
-                color: #000;
-                font-weight: bold;
-                border: 2px solid #FF8800;
-                border-radius: 4px;
-                padding: 8px 10px;
-            }}
-            QPushButton#FeedHold:hover {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFAA00, stop:1 #DD7700); }}
-            QPushButton#FeedHold:pressed {{ background: #AA5500; }}
-
-            QPushButton#ControlReset {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #CC2222, stop:1 #881111);
-                color: #FFF;
-                font-weight: bold;
-                border: 2px solid #FF3333;
-                border-radius: 4px;
-                padding: 8px 10px;
-            }}
-            QPushButton#ControlReset:hover {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #EE3333, stop:1 #AA1515); }}
-            QPushButton#ControlReset:pressed {{ background: #660C0C; border-color: #CC2222; }}
-
-            QPushButton#ControlToggle {{
-                background: #333;
-                color: #AAA;
-                border: 2px solid #555;
-                border-radius: 4px;
-                padding: 8px 10px;
-                font-weight: bold;
-            }}
-            QPushButton#ControlToggle:hover {{ background: #444; border-color: #666; }}
-            QPushButton#ControlToggle:checked {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {c['FANUC_YELLOW']}, stop:1 #CC9900);
-                color: #000;
-                border-color: {c['FANUC_YELLOW']};
-            }}
-            QPushButton#ControlToggle:checked:hover {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFDD00, stop:1 #DDAA00);
-            }}
-        """)
-
     def _apply_scaling(self):
-        w = max(self.width(), 1100)
-        scale = max(0.9, min(1.6, w / 1600))
-        def set_font(widget, mul=1.0):
-            f = QFont()
-            f.setFamilies(list(mono_families()))
-            f.setStyleHint(QFont.StyleHint.Monospace)
-            f.setPointSizeF(self.base_pt * scale * mul)
-            widget.setFont(f)
-        set_font(self.editor, 0.95)  # Editor: smaller
-        set_font(self.chat, 0.9)     # Chat: smaller
-        set_font(self.input, 0.9)    # Input: smaller
-        set_font(self.chkSnippet, 0.85)
-        # The libraries are read at a glance while the machine runs, so they get
-        # the full base size rather than the 0.9 the code panes use.
-        set_font(self.table, 1.0)
-        set_font(self.macroTable, 1.0)
-        # Every key of the operator panel in one size, so the two rows line up.
-        # (The control buttons used to be left at Qt's own default, a third
-        # larger than the rest, and the softkeys at 0.9 -- neither matched.)
-        for b in self._panel_buttons:
-            set_font(b, 0.95); b.setMinimumHeight(int(38 * scale))
-        set_font(self.lblRunState, 0.95); self.lblRunState.setMinimumHeight(int(38 * scale))
-        for l in self.findChildren(QLabel, "RowLabel"):
-            set_font(l, 0.85)
-        for l in self.findChildren(QLabel, "PanelTitle"):
-            f = l.font(); f.setPointSizeF(self.base_pt * scale * 0.95); f.setBold(True); l.setFont(f)
-        # Tabs (TOOLS/MACROS/ASSIST): normal size
-        for tab in self.dock.tabs + [self.dock.toggle]:
-            set_font(tab, 1.0)
-        if self.dock.is_folded():
-            self.dock.set_folded(True)  # the tab row's height follows the font
-        self.dro.apply_scale(self.base_pt * scale)
-        self.editor.setViewportMargins(self.editor.lineNumberAreaWidth(), 0, 0, 0)
+        ui_styles.apply_scale(
+            self, self.base_pt, editor=self.editor, assist=(self.chat, self.input),
+            snippet=self.chkSnippet, libraries=(self.table, self.macroTable),
+            controls=(*self._panel_buttons, self.lblRunState), dock=self.dock, dro=self.dro)
 
     def _set_ai_busy(self, busy: bool):
         self._ai_busy = busy
@@ -768,14 +662,9 @@ class Main(QMainWindow):
         self.status.showMessage(f"Single block: {state}", 2000)
         self._append_system_message(f"Single block → {state}")
 
-    # State word and colour for the run-state display, by simulation state.
-    RUN_STATES = {"STOPPED": ("STOP", "#888888"),
-                  "RUNNING": ("RUN", "#4AFF4A"),
-                  "PAUSED": ("HOLD", "#FF9900")}
-
     def _update_run_state(self):
         """Shows STOP / RUN / HOLD, and the line it is at while the program is not stopped"""
-        word, colour = self.RUN_STATES[self.sim_state]
+        word, colour = ui_styles.RUN_STATES[self.sim_state]
         text = f"● {word}"
         if self.sim_state != "STOPPED" and self.sim_shown_line:
             text += f"  line {self.sim_shown_line}"

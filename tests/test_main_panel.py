@@ -256,6 +256,35 @@ class OperatorPanelTests(PanelCase):
 
         self.assertEqual(len(heights), 1, heights)
 
+    def test_resize_scales_editor_libraries_dro_and_both_panel_rows(self):
+        win = self.window()
+        for width, height, scale in ((1100, 650, 0.9), (1600, 900, 1.0)):
+            with self.subTest(width=width):
+                win.resize(width, height)
+                self.app.processEvents()
+                points = win.base_pt * scale
+                for widget, factor in ((win.editor, 0.95), (win.input, 0.9),
+                                       (win.chat, 0.9), (win.chkSnippet, 0.85),
+                                       (win.table, 1.), (win.macroTable, 1.),
+                                       (win.dro.x_value, 2.), (win.dro.z_value, 2.)):
+                    self.assertAlmostEqual(widget.font().pointSizeF(), points * factor)
+                for key in (*win._panel_buttons, win.lblRunState):
+                    self.assertAlmostEqual(key.font().pointSizeF(), points * 0.95)
+                    self.assertEqual(key.minimumHeight(), int(38 * scale))
+                self.assertEqual(win.editor.viewportMargins().left(), win.editor.lineNumberAreaWidth())
+
+    def test_zoom_preserves_the_folded_tabs_and_updates_their_height(self):
+        win = self.window()
+        win.dock.set_folded(True)
+        win.base_pt = 12
+        for zoom, base in ((win.zoom_in, 13), (win.zoom_out, 12)):
+            zoom()
+            self.app.processEvents()
+            self.assertTrue(win.dock.is_folded())
+            self.assertEqual(win.dock.maximumHeight(), win.dock.bar.sizeHint().height())
+            for tab in (*win.dock.tabs, win.dock.toggle):
+                self.assertAlmostEqual(tab.font().pointSizeF(), base * 0.9)
+
     # --- the labels ---
 
     def test_no_key_carries_an_emoji(self):
