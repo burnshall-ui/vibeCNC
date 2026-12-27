@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from .ir import Stock
+from .ir import Point, Stock
 
 
 PROGRAM_END_CODES = frozenset({30, 2, 99})
@@ -73,6 +73,20 @@ class Block:
     def value(self, letter: str) -> float | None:
         text = self.text(letter)
         return float(text) if text is not None else None
+
+    @property
+    def has_x(self) -> bool:
+        return self.text('X') is not None or self.text('U') is not None
+
+    @property
+    def has_z(self) -> bool:
+        return self.text('Z') is not None or self.text('W') is not None
+
+    def target(self, start: Point) -> Point:
+        """Absolute X/Z take precedence over U/W. X and U are diameters."""
+        x, z = self.value('X'), self.value('Z')
+        return (x if x is not None else start[0] + (self.value('U') or 0.0),
+                z if z is not None else start[1] + (self.value('W') or 0.0))
 
     @property
     def speed(self) -> int | None:

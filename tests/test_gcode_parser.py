@@ -13,6 +13,47 @@ def all_segments(paths):
             + paths["comp_cut"] + paths["comp_arc"] + paths["collisions"])
 
 
+class FanucStateTests(unittest.TestCase):
+    def test_setup_updates_display_without_overwriting_motion_or_speed(self):
+        parser = GCodeParser(tools={})
+        snapshot = parser.analyze("G01 X40 G97 S800 M03 T0101\n"
+                                  "G50 S2500\nG75 R0.5 F0.12 T0102\nW-2")
+        self.assertEqual(snapshot.modal[1]["f"], 0.)
+        self.assertEqual(snapshot.modal[3]["f"], 0.12)
+        self.assertEqual(snapshot.modal[3]["s"], 800)
+        self.assertEqual(snapshot.modal[3]["s_max"], 2500)
+        self.assertEqual(snapshot.modal[3]["motion"], "G01")
+        self.assertEqual([c.line for c in snapshot.toolpath.tool_changes], [1, 3])
+        self.assertEqual(snapshot.toolpath.moves[-1].end, (40., -2.))
+        self.assertEqual(snapshot.cycle_lines, {3})
+
+    def test_reuse_resets_cycle_parameters_and_preserves_old_snapshot(self):
+        parser = GCodeParser(tools={})
+        before = parser.analyze("G57 G99 G96 S180 M04\nG75 R0.5\n"
+                                "G76 P021060 Q100 R0.05\nG90 X10 Z-5 R1")
+        self.assertEqual((parser.thread_finishes, parser.thread_runout), (2, 10))
+        self.assertEqual((parser.groove_retract, parser.cycle_taper), (0.5, 1.))
+        after = parser.analyze("G00 X20")
+        self.assertEqual((parser.thread_finishes, parser.thread_runout), (1, 0))
+        self.assertEqual((parser.groove_retract, parser.cycle_taper), (0., 0.))
+        self.assertIsNone(after.modal[1]["wcs"])
+        self.assertEqual(before.modal[4]["wcs"], "G57")
+        self.assertEqual(before.modal[4]["motion"], "G90")
+
+    def test_absolute_and_incremental_cycle_calls_have_the_same_path(self):
+        for setup, call in (("G74 R0.5", "G74 P1000 Q2000"),
+                            ("G75 R0.5", "G75 P1000 Q2000"),
+                            ("G76 P010060 Q100 R0.", "G76 P1000 Q500 F2."),
+                            ("G99", "G90")):
+            with self.subTest(call=call):
+                parser = GCodeParser(tools={})
+                program = f"G00 X24 Z2\n{setup}\n{call} "
+                absolute = parser.parse(program + "X20 Z-6")
+                incremental = parser.parse(program + "U-4 W-8")
+                self.assertGreater(len(absolute.moves), 1)
+                self.assertEqual(incremental, absolute)
+
+
 class ParserGeometryGuardTests(unittest.TestCase):
     def test_fractional_labels_never_select_a_neighbouring_contour(self):
         for cycle in (70, 71, 72, 73):

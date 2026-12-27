@@ -100,6 +100,11 @@ shipped folder is [fanuc_0i_tf](../specs/fanuc_0i_tf/).
 text and written words together. The parser and lint checks agree on
 comments and padded codes such as `G075`. The original spelling still
 matters for decimal points and commented-out signals.
+[fanuc_modal.py](../vibe_cnc/fanuc_modal.py) owns modal groups, auxiliary
+words, display snapshots and repeated G90/G92/G94 targets. Each parse and
+isolated contour read starts with fresh state. [fanuc_cycle_calls.py](../vibe_cnc/fanuc_cycle_calls.py)
+decodes G74/G75/G76 setups and cutting blocks. These cycles and ordinary
+moves share the X/Z and U/W target calculation on `Block`.
 [fanuc_arcs.py](../vibe_cnc/fanuc_arcs.py) resolves signed R and I/K words
 into absolute arcs. [fanuc_contours.py](../vibe_cnc/fanuc_contours.py)
 indexes N labels and checks G70–G73 references and contour direction.
@@ -170,11 +175,53 @@ changes when a move completes. The stock model approximates insert clearance
 from tool codes and falls back to a square shoulder where necessary. The
 chuck check is independent of this display model.
 
+## FANUC dependency inventory
+
+**Changing `machine.control` alone would mix a new profile with FANUC
+execution.** The setting selects TOML data. The following inventory covers
+the runtime paths that need review before enabling another control.
+Paths are relative to [vibe_cnc/](../vibe_cnc/) unless linked elsewhere.
+
+### Execution and checking
+
+| Area | Current dependency | Check for a second control |
+|---|---|---|
+| Selection | `specs.py` defaults to `fanuc_0i_tf` and loads G/M tables and cycle cards. [The template](../config.example.yaml) and [main window](../vibe_cnc.py) select it. `dialogs/settings.py` has no controller selector. | Bind an implemented parser and matching specs together. Reject incomplete combinations. |
+| Parser construction | `gcode_plotter.GCodePlotterWidget` creates `GCodeParser`. `lint_engine.LintEngine._parse` creates another on cache misses, including drafts. `gcode_parser._contour_points` creates a private reader. | Exercise editor, pending edits, tool changes and generation. Include the control identity when reusing a snapshot across profiles. |
+| Source and motion | `fanuc_blocks.py` reads comments, words, STOCK, T offsets, pauses and ends. `fanuc_modal.py` interprets groups and block repeats. `gcode_parser.py` dispatches cycles, non-motion blocks, contour skipping and G41/G42. | Verify source rows, units, diameter conversion, stop precedence, compensation and modal persistence. |
+| Cycles and arcs | `fanuc_contours.py`, `fanuc_arcs.py`, `fanuc_cycle_calls.py` and `fanuc_cycles.py` encode P/Q references, R sign, I/K offsets, packed fields, return paths and pass limits. | Test each control against independent geometry fixtures, including failure cases. |
+| Lint | `lint_engine.py` uses FANUC words, end codes, headers, G50/G96 and G76. `lint_cycles.py` interprets packed fields and G74/G75 blade steps. `lint_machine.py` interprets spindle, compensation, tool changes and reference returns. | Separate configurable shop expectations from execution semantics and test whole programs and snippets. |
+
+### Editor, display and external consumers
+
+| Area | Current dependency | Check for a second control |
+|---|---|---|
+| Editor | `gcode_text.py` and `gcode_highlighter.py` recognize parentheses, semicolons and address words. `gcode_completer.py` combines spec data with fixed starters, prefixes, axis hints and macro calls. | Test compact blocks, comments, completion and inserted text in each dialect. |
+| Tools | `tool_model.py`, `dialogs/tool_editor.py` and `fanuc_blocks.py` split station and two offset digits. `tool_data.py` supplies tip orientations to compensation and `stock_model.py`. `plot_tools.py` displays T numbers. | Check the selected [tool library](../tools/tools.json), offset syntax and tool-post orientation together. |
+| Macros | `macro_data.py`, `dialogs/macro_editor.py`, completion and the main window use M98/G65 and P numbers from [macros.json](../tools/macros.json). | Check editing, filtering and insertion separately from execution support. |
+| Display | `readout.py` interprets G20, G96, G98 and M05 and maps move purposes to G words. `dro_panel.py` lists motion codes. The main window labels M01. | Supply compatible modal values or adapt the display. Verify speed, feed, units and optional stops. |
+| AI and verification | `ai_client.py` defaults to FANUC generation. `analysis_prompt.py` has a fallback machine and G-code examples. `spec_context.py` scans FANUC words. `verifier.py` checks cycle, T and M inventories. `assist_format.py` and the main window supply examples. | Review default and saved prompts, [shop rules](../policies.md), snippet boundaries and deletion checks together. |
+| Simulation export | `camotics_bridge.py` removes some G50 limits and rewrites G96 to G97 for CAMotics. The VM copy writes the original text. | Verify each destination independently. These substitutions do not translate an entire dialect. |
+| Evaluation | [Review mutations](../evals/review_eval.py), [generation tasks](../evals/generate_eval.py), [programs](../programs/) and [fixtures](../tests/fixtures/) exercise the current profile. | Keep these as FANUC regressions and add independent cases for each new profile. |
+
+### What can stay shared
+
+- `ir.py`, `playback.py` and `timeline.py` depend on ordered moves,
+  one-based source lines and normalized stop kinds. A controller that
+  repeats or jumps between source rows needs an execution-order review.
+- `ToolpathPlotWidget`, `plot_geometry.py`, `plot_stock.py`, `arc_geometry.py`,
+  `collision.py` and `compensation.py` use the lathe coordinate convention.
+  Normalize units, plane, direction, tool geometry and side before reuse.
+  The optional `wcs` field labels the datum only.
+- `FANUC_YELLOW` in settings and widgets is a theme key. ISO insert and
+  holder parsing in `tool_shape.py` describes tools. Neither chooses a
+  parser. Worker scheduling and diagnostic ranking are also shared.
+
 ## Next steps
 
-1. **Parser boundaries.** Keep FANUC word interpretation, modal state and
-   cycle semantics separate from shared geometry. Cover new behaviour with
-   hand-checked fixtures for moves, source lines, stops and diagnostics.
+1. **Control selection.** Use the [dependency inventory](#fanuc-dependency-inventory)
+   to check that the editor, lint fallback and verifier all execute the
+   selected profile. Keep the existing FANUC fixtures as the baseline.
 2. **Second controller.** Once selected, implement its parser and profile
    against `ProgramAnalysis` and `Toolpath`. Test its output in the shared
    view. Revisit control selection, modal readout, shop rules, prompt
