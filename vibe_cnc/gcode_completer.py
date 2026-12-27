@@ -54,10 +54,11 @@ class GCodeCompleter(QCompleter):
         super().__init__(self.custom_model, parent)
         
         model_control = getattr(tool_model, "control", None)
-        self.control = control or model_control or load_control()
-        if model_control and model_control != self.control:
-            raise SpecError("Tool table and completion use different controls")
-        if (control or model_control) and specs is not None and specs != self.control.specs:
+        macro_control = getattr(macro_model, "control", None)
+        self.control = control or model_control or macro_control or load_control()
+        if any(c is not None and c != self.control for c in (model_control, macro_control)):
+            raise SpecError("Library and completion use different controls")
+        if (control or model_control or macro_control) and specs is not None and specs != self.control.specs:
             raise SpecError("Completion specs do not match the selected control")
         self.specs = self.control.specs if specs is None else specs
         self.rules = self.control.new_completion(self.specs)

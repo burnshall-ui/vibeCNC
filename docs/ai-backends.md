@@ -100,3 +100,14 @@ previous answers and lint feedback in the same conversation. Set
 `ai.generate_prompt` to customize the generation instructions. The
 [verifier](../vibe_cnc/verifier.py) checks returned code locally. Nothing
 is applied to the editor automatically.
+
+The [selected controller](../README.md#selecting-a-controller) supplies the
+generation default, formatting examples and correction checks. Configured
+prompts and [shop policies](../policies.md) stay in place across profile
+changes. Review them when switching controls.
+
+For FANUC, a correction that loses a tool word (including the offset) or
+reduces the number of literal calls such as `G65 P9010` is rejected. This
+check compares the draft with each correction. It cannot detect a call
+missing from the original draft, evaluate macro variables or verify argument
+values. Check generated code manually before machine use.

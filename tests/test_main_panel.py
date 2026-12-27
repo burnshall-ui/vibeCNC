@@ -106,6 +106,8 @@ class OperatorPanelTests(PanelCase):
             self.assertIs(win.control, win.highlighter.control)
             self.assertIs(win.control, win.plotter.control)
             self.assertIs(win.control, win.linter.control)
+            self.assertIs(win.control, win.ai.control)
+            self.assertIs(win.control, win.macroTable.model().control)
             self.assertIs(win.control, win.completer.control)
             self.assertIs(win.control, win.table.model().control)
             self.assertIs(win.control.tool_format, win.plotter.tool_format)
@@ -713,6 +715,18 @@ class PlaybackPanelTests(PanelCase):
     def step(self, win):
         win._sim_step()
         win.plotter._finish_glide()
+
+    def test_macro_double_click_skips_invalid_calls_and_inserts_only_valid_words(self):
+        win = self.window()
+        model = win.macroTable.model()
+        records = [{"nr": 42, "call_type": "bad"}, {"nr": 43, "call_type": "g65"}]
+        with mock.patch("vibe_cnc.macro_model.load_macros_json", return_value={"macro_table": records}):
+            model.reload()
+        win.editor.clear()
+        win.on_macro_double_click(model.index(0, 0))
+        self.assertEqual(win.editor.toPlainText(), "")
+        win.on_macro_double_click(model.index(1, 0))
+        self.assertEqual(win.editor.toPlainText(), "G65 P43")
 
     def test_a_tool_edit_updates_the_stock_and_both_insertion_paths(self):
         win = self.window()

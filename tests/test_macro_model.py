@@ -46,6 +46,35 @@ class MacroModelTests(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         return dialog
 
+    def test_unknown_call_cannot_be_inserted_or_silently_saved_as_default(self):
+        record = {"nr": 42, "name": "Custom", "call_type": "UNKNOWN"}
+        macro_data.save_macros_json({"macro_table": [record]})
+        self.model.reload()
+        self.assertIsNone(self.model.get_call(42))
+        dialog = self._dialog(42)
+        self.assertEqual(dialog.call_type_combo.currentIndex(), -1)
+        with patch("vibe_cnc.dialogs.macro_editor.QMessageBox.warning") as warned:
+            dialog.save_macro()
+        warned.assert_called_once()
+        self.assertEqual(macro_data.load_macros_json()["macro_table"], [record])
+        dialog.call_type_combo.setCurrentText("G65")
+        dialog.save_macro()
+        self.assertEqual(self.model.get_call(42), "G65 P42")
+
+    def test_profile_drives_macro_default_dialog_completion_and_insertion(self):
+        from dataclasses import replace
+        from vibe_cnc.gcode_completer import GCodeCompleter
+        base = self.model.control
+        calls = replace(base.profile.macros, call_types=("M77",), address="Q")
+        control = replace(base, profile=replace(base.profile, macros=calls))
+        macro_data.save_macros_json({"macro_table": [{"nr": 42, "name": "Custom"}]})
+        self.model = macro_model.MacroModel(control=control)
+        dialog = self._dialog(42)
+        self.assertEqual(dialog.call_type_combo.currentText(), "M77")
+        self.assertEqual(self.model.get_call(42), "M77 Q42")
+        completer = GCodeCompleter(macro_model=self.model)
+        self.assertEqual(completer.get_context_suggestions("N1M077Q4")[0], ["Q42"])
+
     def test_rows_are_ordered_by_number(self):
         self.assertEqual([row[0] for row in self.model.rows], [1000, 9004, 9010])
 

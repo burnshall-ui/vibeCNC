@@ -64,7 +64,7 @@ class Main(QMainWindow):
         self.assist_format = AssistFormatter(self.cfg_colors)
         self.control = load_control(self.cfg)
         self.specs = self.control.specs
-        self.ai = AIClient(self.cfg)
+        self.ai = AIClient(self.cfg, control=self.control)
         self.linter = LintEngine(self.cfg, control=self.control)
         self.camotics = CamoticsBridge(self.cfg)
 
@@ -84,7 +84,7 @@ class Main(QMainWindow):
         self.table.setColumnWidth(1, 60)   # D: 6 Zeichen
 
         self.macroTable = QTableView()
-        self.macroTable.setModel(MacroModel())
+        self.macroTable.setModel(MacroModel(control=self.control))
         self.macroTable.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.macroTable.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.macroTable.verticalHeader().hide()
@@ -129,7 +129,7 @@ class Main(QMainWindow):
 
         # --- Assist: chat ---
         self.chat = QTextEdit(); self.chat.setReadOnly(True)
-        self.input = QLineEdit(); self.input.setPlaceholderText("> Write G71 for T2, depth 5.0 ...")
+        self.input = QLineEdit(); self.input.setPlaceholderText(self.control.profile.assist.PLACEHOLDER)
         # What AI GENERATE is asked for: a whole program, or a piece that goes
         # into one. The operator says it, not the model's answer -- read off
         # the answer, a "complete program" that came back without its M30 was
@@ -399,24 +399,13 @@ class Main(QMainWindow):
         """Double click on Macro → Insert in Editor"""
         if not index.isValid():
             return
-        row = index.row()
-        nr_idx = self.macroTable.model().index(row, 0)
-        try:
-            nr = int(self.macroTable.model().data(nr_idx, Qt.ItemDataRole.DisplayRole))
-        except Exception:
+        model = self.macroTable.model()
+        number = model.rows[index.row()][0]
+        text = model.get_call(number)
+        if text is None:
+            self.status.showMessage("Check the number and call type in the macro editor.", 5000)
             return
-
-        # get call_type from DB (M98 or G65)
-        try:
-            macro = self.macroTable.model().get_macro(nr)
-            call_type = (macro or {}).get('call_type', 'M98').upper()
-        except Exception:
-            call_type = 'M98'
-
-        # Insert in Editor
-        text = f"{call_type} P{nr}"
-        cursor = self.editor.textCursor()
-        cursor.insertText(text)
+        self.editor.textCursor().insertText(text)
 
     def on_macro_right_click(self, position):
         """Right click on Macro → Edit/Delete Dialog"""
@@ -985,7 +974,7 @@ class Main(QMainWindow):
         # what the eval measures is what this button sends.
         prompt = build_analysis_prompt(snippet,
                                        read_policies(os.path.join(HERE, "policies.md")),
-                                       self.table.model().payload, self.specs, total)
+                                       self.table.model().payload, self.specs, total, control=self.control)
         # ask() picks the backend, as for a generation. Choosing it here sent
         # every mode but "claude" to Ollama, "anthropic" included.
         role = "Claude" if backend_of(self.cfg.data['ai']) == 'claude' else "LLM"
@@ -995,14 +984,14 @@ class Main(QMainWindow):
         """KI: GEN-CODE Button"""
         user = self.input.text().strip()
         if not user:
-            user = "Generate G71 roughing cycle for T1, DOC 0.4, f0.25."
+            user = self.control.profile.assist.DEFAULT_REQUEST
 
         # Show user input and clear
         self._append_user_message(user)
         self.input.clear()
 
         if self.cfg.data['ai'].get('offline', False):
-            self._append_assistant_message("VibeCNC", self.assist_format.OFFLINE_GENERATION, is_error=True)
+            self._append_assistant_message("VibeCNC", self.control.profile.assist.OFFLINE_GENERATION, is_error=True)
             self.status.showMessage("⚠️ Offline Mode", 3000)
             return
 

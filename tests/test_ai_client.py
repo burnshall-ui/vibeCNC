@@ -410,6 +410,18 @@ class ClaudeCheckTests(ClaudeCase):
 
 
 class PromptTests(unittest.TestCase):
+    def test_selected_profile_supplies_generation_default_and_preserves_override(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from vibe_cnc.controls import load_control
+        base = load_control()
+        assist = SimpleNamespace(DEFAULT_GENERATE_PROMPT="PROFILE")
+        control = replace(base, profile=replace(base.profile, assist=assist))
+        self.assertEqual(AIClient(settings(), control=control).generate_prompt(), "PROFILE")
+        client = AIClient(settings(generate_prompt="CUSTOM"), control=control)
+        self.assertEqual(client.generate_prompt(), "CUSTOM")
+
+
     def test_a_review_is_not_told_to_write_code_and_a_generation_is_not_told_to_review(self):
         client = AIClient(settings())
 

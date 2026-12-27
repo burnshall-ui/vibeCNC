@@ -5,6 +5,7 @@ from typing import Optional
 
 from PyQt6.QtCore import QAbstractTableModel, Qt, QVariant
 
+from .controls import load_control
 from .macro_data import (  # noqa: F401 - re-exported for existing callers
     CALL_TYPES,
     load_macros_json,
@@ -18,8 +19,10 @@ from .macro_data import (  # noqa: F401 - re-exported for existing callers
 class MacroModel(QAbstractTableModel):
     HEADERS = ["NR", "NAME", "CATEGORY"]
 
-    def __init__(self):
+    def __init__(self, *, control=None):
         super().__init__()
+        self.control = control or load_control()
+        self.calls = self.control.profile.macros
         self.reload()
 
     def reload(self):
@@ -32,11 +35,15 @@ class MacroModel(QAbstractTableModel):
         self.beginResetModel()
         payload = load_macros_json()
         self.rows = macro_rows(payload)
-        self.macro_data = macros_by_number(payload)
+        self.macro_data = macros_by_number(payload, calls=self.calls)
         self.endResetModel()
 
     def get_macro(self, nr: int) -> Optional[dict]:
         return self.macro_data.get(nr)
+
+    def get_call(self, nr):
+        record = self.get_macro(nr)
+        return self.calls.format_call(record["call_type"], nr) if record else None
 
     def rowCount(self, parent=None): return len(self.rows)
     def columnCount(self, parent=None): return 3

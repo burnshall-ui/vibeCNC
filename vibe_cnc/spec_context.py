@@ -10,14 +10,11 @@ import re
 from typing import Iterable, List, Optional, Sequence
 
 from .diagnostics import Diagnostic, blocking
-from .fanuc_blocks import code_only
+from .controls import DEFAULT_PROFILE
 from .specs import CycleCard, Dialect, Specs, Word
 
 # At most this many cards go into one message.
 MAX_CARDS = 3
-
-# A G-code word, also as G071 and run together as in N10G71; not the 71 of X71.
-_G_WORD = re.compile(r"(?<![A-Z])G0*(\d+)(?!\d)", re.IGNORECASE)
 
 HEADER = ("Reference from this simulator's spec files: the control's codes, and the cards of "
           "the cycles concerned. [manual ...] names the manual section that supports an "
@@ -25,16 +22,6 @@ HEADER = ("Reference from this simulator's spec files: the control's codes, and 
 
 
 # ---- which cards -------------------------------------------------------------------
-
-def _codes(text: str, specs: Specs) -> List[str]:
-    """The cycles with a card that the text names, in the order it first names them."""
-    found = []
-    for match in _G_WORD.finditer(text):
-        code = f"G{int(match.group(1)):02d}"
-        if code in specs.cycles and code not in found:
-            found.append(code)
-    return found
-
 
 def _keyword_pattern(keyword: str) -> re.Pattern:
     """A keyword as a whole word, or whole words with any space between them."""
@@ -64,20 +51,22 @@ def _by_keywords(text: str, specs: Specs) -> List[str]:
     return found
 
 
-def cards_for_request(request: str, specs: Specs, limit: int = MAX_CARDS) -> List[CycleCard]:
+def cards_for_request(request: str, specs: Specs, limit: int = MAX_CARDS,
+                      *, profile=DEFAULT_PROFILE) -> List[CycleCard]:
     """The cards a request asks about. A request that names a cycle gets the
     cycles it names; one that names none gets the cycles its keywords point
     to. An operator who writes G71 has chosen it, and "the face at Z0" in the
     same request does not make it about facing."""
-    codes = _codes(request, specs) or _by_keywords(request, specs)
+    codes = profile.assist.cycle_codes(request, specs) or _by_keywords(request, specs)
     return [specs.cycles[code] for code in codes[:limit]]
 
 
-def cards_for_program(program: str, specs: Specs, limit: int = MAX_CARDS) -> List[CycleCard]:
+def cards_for_program(program: str, specs: Specs, limit: int = MAX_CARDS,
+                      *, profile=DEFAULT_PROFILE) -> List[CycleCard]:
     """The cards of the cycles a program runs, by their code words. Comments
     do not count: "(THREAD M20)" over a G92 is no G76."""
-    code = "\n".join(code_only(line) for line in program.splitlines())
-    return [specs.cycles[c] for c in _codes(code, specs)[:limit]]
+    codes = profile.assist.cycle_codes(program, specs, program=True)
+    return [specs.cycles[c] for c in codes[:limit]]
 
 
 def cards_for_findings(findings: Iterable[Diagnostic], specs: Specs,
@@ -173,8 +162,8 @@ def reference(cards: Sequence[CycleCard], dialect: Optional[Dialect] = None) -> 
     return "\n\n".join([HEADER] + parts)
 
 
-def review_reference(program: str, specs: Optional[Specs]) -> str:
+def review_reference(program: str, specs: Optional[Specs], *, profile=DEFAULT_PROFILE) -> str:
     """What a review of this code is given: the sheet and the cards of its cycles."""
     if specs is None:
         return ""
-    return reference(cards_for_program(program, specs), specs.dialect)
+    return reference(cards_for_program(program, specs, profile=profile), specs.dialect)

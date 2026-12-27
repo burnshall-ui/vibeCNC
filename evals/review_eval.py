@@ -43,7 +43,7 @@ if ROOT not in sys.path:            # run as a file rather than with -m
 
 from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, read_policies
 from vibe_cnc.spec_context import cards_for_program
-from vibe_cnc.controls import load_control
+from vibe_cnc.controls import DEFAULT_PROFILE, load_control
 from vibe_cnc.specs import SpecError
 from vibe_cnc.lint_engine import LintEngine
 from vibe_cnc.tool_data import load_tools_json
@@ -398,18 +398,19 @@ def build_cases(programs: Dict[str, str], engine, faults=None):
     return cases, left_out
 
 
-def case_prompt(case: Case, policies: str, tools_json: dict, specs=None) -> str:
+def case_prompt(case: Case, policies: str, tools_json: dict, specs=None, *, control=None) -> str:
     """What AI ANALYZE would send with this program in the editor and nothing
     selected; specs None leaves the cycle cards out (--no-cards)."""
     shown = code_for_review(case.code)
-    return build_analysis_prompt(shown.code, policies, tools_json, specs, shown.total)
+    return build_analysis_prompt(shown.code, policies, tools_json, specs, shown.total, control=control)
 
 
-def case_cards(case: Case, specs) -> List[str]:
+def case_cards(case: Case, specs, *, control=None) -> List[str]:
     """The cycle cards that go with the case's prompt."""
     if specs is None:
         return []
-    return [c.code for c in cards_for_program(code_for_review(case.code).code, specs)]
+    return [c.code for c in cards_for_program(code_for_review(case.code).code, specs,
+                                           profile=control.profile if control else DEFAULT_PROFILE)]
 
 
 # ---- scoring ---------------------------------------------------------------------
@@ -615,7 +616,7 @@ def model_of(settings) -> Tuple[str, str]:
 
 
 def run(cases, client, mode: str, model: str, repeat: int, out_path: str,
-        keep_going: bool, specs=None) -> List[dict]:
+        keep_going: bool, specs=None, *, control=None) -> List[dict]:
     """Ask client (an AIClient, or anything with ask and review_prompt) about each case;
     with the cycle cards when specs are given, as the app sends them."""
     system = client.review_prompt()
@@ -628,11 +629,11 @@ def run(cases, client, mode: str, model: str, repeat: int, out_path: str,
         for n in range(total):
             case = cases[n % len(cases)]
             started = time.monotonic()
-            ok, answer = client.ask(case_prompt(case, policies, tools_json, specs), system)
+            ok, answer = client.ask(case_prompt(case, policies, tools_json, specs, control=control), system)
             seconds = time.monotonic() - started
             record = {"when": datetime.now().isoformat(timespec="seconds"), "mode": mode,
                       "model": model, "ok": ok, "seconds": round(seconds, 1),
-                      "with_cards": specs is not None, "cards": case_cards(case, specs),
+                      "with_cards": specs is not None, "cards": case_cards(case, specs, control=control),
                       "answer": answer, "case": asdict(case),
                       "score": score(answer, case) if ok else None}
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -723,7 +724,7 @@ def main(argv=None) -> int:
     policies = read_policies(os.path.join(ROOT, "policies.md"))
     tools_json = load_tools_json()
     specs = None if args.no_cards else control.specs
-    prompts = [case_prompt(c, policies, tools_json, specs) for c in cases]
+    prompts = [case_prompt(c, policies, tools_json, specs, control=control) for c in cases]
 
     if not args.run:
         print(describe_plan(cases, left_out, [len(p) for p in prompts]))
@@ -739,8 +740,8 @@ def main(argv=None) -> int:
         OUT_DIR, f"{datetime.now():%Y%m%d-%H%M%S}-{re.sub(r'[^A-Za-z0-9.-]+', '_', model)}.jsonl")
     print(f"Asking {model} ({mode}) {len(cases) * args.repeat} time(s); answers go to {out_path}")
     from vibe_cnc.ai_client import AIClient
-    records = run(cases, AIClient(settings), mode, model, args.repeat, out_path,
-                  args.keep_going, specs)
+    records = run(cases, AIClient(settings, control=control), mode, model, args.repeat, out_path,
+                  args.keep_going, specs, control=control)
     print()
     print(summarize(records))
     return 0

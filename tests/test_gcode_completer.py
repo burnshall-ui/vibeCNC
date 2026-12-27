@@ -25,7 +25,8 @@ class CompleterTests(unittest.TestCase):
         with patch("vibe_cnc.macro_model.load_macros_json", return_value={"macro_table": records}):
             completer = GCodeCompleter(macro_model=MacroModel())
         for text, expected in (("M98 P", ["P1000"]), ("N20G65P9", ["P9001"]),
-                               ("(M98) G65 P", ["P9001"]), ("M98 P9", [])):
+                               ("(M98) G65 P", ["P9001"]), ("M98 P9", []),
+                               ("G65.1 P9", []), ("M98 G65 P", [])):
             with self.subTest(text=text):
                 self.assertEqual(completer.get_context_suggestions(text)[0], expected)
 
@@ -46,7 +47,7 @@ class CompleterTests(unittest.TestCase):
         base = load_control()
 
         class TestCompletion:
-            def __init__(self, specs, tool_format):
+            def __init__(self, specs, tool_format, macros):
                 pass
 
             def suggest(self, text, tools, macros):

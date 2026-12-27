@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 
 import requests
 
+from .controls import DEFAULT_PROFILE, load_control
+
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 DEFAULT_OLLAMA_MODEL = "qwen3.8:27b"
 # OpenAI's own API. LM Studio, llama.cpp, vLLM, OpenRouter and Ollama's /v1
@@ -43,13 +45,7 @@ DEFAULT_REVIEW_PROMPT = (
 
 # Generating is not reviewing. The review prompt used to be sent with every
 # request to Ollama, so asking for G-code answered with a list of violations.
-DEFAULT_GENERATE_PROMPT = (
-    "You write Fanuc-style CNC lathe G-code for a FANUC 0i-TF control: metric, "
-    "diameter programming on X, G18 plane. Give the code and a short explanation "
-    "in the format the user asks for. Never invent tool numbers, work offsets or "
-    "stock sizes the user did not give; say what you assumed. A person reads "
-    "every line before it reaches a machine."
-)
+DEFAULT_GENERATE_PROMPT = DEFAULT_PROFILE.assist.DEFAULT_GENERATE_PROMPT
 
 
 def backend_of(ai: Optional[dict]) -> str:
@@ -199,7 +195,8 @@ def _with_system(messages: List[Message], system: Optional[str]) -> List[Message
 
 
 class AIClient:
-    def __init__(self, settings):
+    def __init__(self, settings, *, control=None):
+        self.control = control or load_control(settings)
         self.cfg = settings.data
 
     # ---- configuration -------------------------------------------------------
@@ -218,7 +215,7 @@ class AIClient:
                 or DEFAULT_REVIEW_PROMPT).strip()
 
     def generate_prompt(self) -> str:
-        return (self._ai().get("generate_prompt") or DEFAULT_GENERATE_PROMPT).strip()
+        return (self._ai().get("generate_prompt") or self.control.profile.assist.DEFAULT_GENERATE_PROMPT).strip()
 
     # ---- dispatch --------------------------------------------------------------
 

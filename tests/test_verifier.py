@@ -196,6 +196,55 @@ class DeleteGuardTests(unittest.TestCase):
         self.assertIs(outcome.best, outcome.draft)
         self.assertFalse(outcome.lint_clean)
 
+    def test_tool_offset_and_macro_call_counts_survive_a_correction(self):
+        draft = "T0512\nN10M098P01000\nM98 P1000\nG65 P9010"
+        changed = "T0501\nM98 P1000\nM98 P9010\n(G65 P9010)"
+        self.assertEqual(dropped(draft, changed, True), ("T0512", "G65 P9010", "M98 P1000"))
+        self.assertEqual(dropped(draft, draft.replace("M098P01000", "M98 P1000"), True), ())
+        self.assertEqual(dropped("(M98 P1) ; G65 P2", "", True), ())
+        self.assertEqual(dropped("G65.1 P9010", "", True), ())
+
+    def test_fix_that_drops_a_macro_is_rejected_even_without_cards(self):
+        model = Model(answer("M98 P1000\n" + G76_POINT), answer(G76_RIGHT),
+                      answer("M98 P1000\n" + G76_RIGHT))
+        outcome = verify(model, "Thread", None, linter(), snippet=True)
+        self.assertEqual(outcome.attempts[1].dropped, ("M98 P1000",))
+        self.assertIn("M98 P1000", model.sent[2][0][-1]["content"])
+        self.assertIs(outcome.best, outcome.attempts[2])
+
+    def test_profile_drives_review_cards_generation_and_deletion_check(self):
+        from dataclasses import replace
+        from vibe_cnc.analysis_prompt import build_analysis_prompt
+        engine = linter()
+        assist = SimpleNamespace(
+            FORMAT_RULES="REVIEW FORMAT", ANSWER_FORMAT="DRAFT FORMAT",
+            cycle_codes=lambda text, specs, program=False: ["G74" if program else "G75"],
+            dropped=lambda *args: ("profile check",))
+        profile = replace(engine.control.profile, assist=assist)
+        control = replace(engine.control, profile=profile)
+        engine = LintEngine(SimpleNamespace(data={"policies": SHOP}), control=control)
+        review = build_analysis_prompt("G71", "", {}, control.specs, control=control)
+        self.assertIn("G74 -- ", review)
+        self.assertTrue(review.endswith("REVIEW FORMAT"))
+        for specs in (control.specs, None):
+            model = Model(answer(G76_POINT), answer(G76_RIGHT))
+            outcome = verify(model, "G71", None, engine, corrections=1, snippet=True, specs=specs)
+            self.assertTrue(model.sent[0][0][0]["content"].endswith("DRAFT FORMAT"))
+            self.assertEqual(outcome.cards, ("G75", "G76") if specs else ())
+            self.assertEqual(outcome.attempts[1].dropped, ("profile check",))
+
+    def test_inconsistent_profile_is_rejected_before_chat(self):
+        from dataclasses import replace
+        from vibe_cnc.specs import SpecError
+        engine = linter()
+        model = Model()
+        with self.assertRaises(SpecError):
+            verify(model, "test", None, engine, snippet=True, specs=replace(engine.specs, cycles={}))
+        model.control = replace(engine.control, id="other")
+        with self.assertRaises(SpecError):
+            verify(model, "test", None, engine, snippet=True)
+        self.assertEqual(model.sent, [])
+
     def test_padded_cycles_count_in_both_directions(self):
         self.assertEqual(dropped("N10G075X26.P1500", "G75 X26 P1500", True), ())
         self.assertEqual(dropped("N10G075X26.P1500", "G01 X26", True), ("G75",))

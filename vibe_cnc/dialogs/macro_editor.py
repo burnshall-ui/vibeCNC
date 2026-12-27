@@ -14,6 +14,7 @@ class MacroEditorDialog(QDialog):
     def __init__(self, macro_model, macro_nr=None, parent=None):
         super().__init__(parent)
         self.macro_model = macro_model
+        self.calls = macro_model.calls
         self.macro_nr = macro_nr
         self.is_new = (macro_nr is None)
 
@@ -28,9 +29,9 @@ class MacroEditorDialog(QDialog):
         form = QFormLayout()
 
         self.nr_input = QSpinBox()
-        self.nr_input.setRange(1, 99999)
-        self.nr_input.setValue(9000 if self.is_new else macro_nr)
-        form.addRow("Number (P-Value):", self.nr_input)
+        self.nr_input.setRange(1, self.calls.maximum)
+        self.nr_input.setValue(self.calls.initial)
+        form.addRow(f"Number ({self.calls.address}-Value):", self.nr_input)
 
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("e.g. Peck Drilling Cycle")
@@ -41,7 +42,7 @@ class MacroEditorDialog(QDialog):
         form.addRow("Category:", self.category_input)
 
         self.call_type_combo = QComboBox()
-        self.call_type_combo.addItems(["M98", "G65"])
+        self.call_type_combo.addItems(self.calls.call_types)
         form.addRow("Call Type:", self.call_type_combo)
 
         layout.addLayout(form)
@@ -87,16 +88,19 @@ class MacroEditorDialog(QDialog):
             self.reject()
             return
 
-        self.nr_input.setValue(macro_data['nr'])
+        if self.calls.argument(self.macro_nr) is None:
+            self.nr_input.setMinimum(0)
+            self.nr_input.setSpecialValueText("Check number")
+            self.nr_input.setValue(0)
+        else:
+            self.nr_input.setValue(self.macro_nr)
         self.name_input.setText(macro_data['name'])
         self.category_input.setText(macro_data['category'])
         self.description_input.setPlainText(macro_data['description'])
 
         # Set call-type
-        call_type = macro_data['call_type'] or 'M98'
-        index = self.call_type_combo.findText(call_type)
-        if index >= 0:
-            self.call_type_combo.setCurrentIndex(index)
+        index = self.call_type_combo.findText(macro_data["call_type"])
+        self.call_type_combo.setCurrentIndex(index)
 
     def save_macro(self):
         nr = self.nr_input.value()
@@ -107,6 +111,10 @@ class MacroEditorDialog(QDialog):
 
         if not name:
             QMessageBox.warning(self, "Validation", "Name must not be empty.")
+            return
+
+        if not self.calls.format_call(call_type, nr):
+            QMessageBox.warning(self, "Validation", "Choose a valid macro number and call type.")
             return
 
         macro = {

@@ -7,6 +7,8 @@ import json
 import os
 from dataclasses import dataclass
 
+from .controls import DEFAULT_PROFILE, load_control
+from .specs import SpecError
 from .spec_context import review_reference
 
 # The most of the program a review is sent; a longer one is cut here.
@@ -54,23 +56,7 @@ def cut_note(shown: Shown) -> str:
             "a part of the program to have the AI read that instead.")
 
 
-FORMAT_RULES = """
-IMPORTANT - Formatting:
-- Use HTML tags for structure (displayed in HTML widget)
-- Headings: <b>Heading</b>
-- Paragraphs: Double line breaks <br><br>
-- Lists: Bullet points with • or numbered (1., 2., ...)
-- Code blocks: <pre style='color:#6CFF6C; background:#0A0A0A; padding:4px;'>code</pre>
-- NO Markdown (**, ##, etc.) - HTML only!
-
-Example good response:
-<b>Analysis Result:</b><br><br>
-• Line 5: G21 missing in header<br>
-• Line 12: Set G40 before tool change<br><br>
-<b>Recommended Fixes:</b><br>
-1. Extend header with G21<br>
-2. Insert G40 before T-code
-"""
+FORMAT_RULES = DEFAULT_PROFILE.assist.FORMAT_RULES
 
 
 def read_policies(path: str) -> str:
@@ -82,7 +68,7 @@ def read_policies(path: str) -> str:
 
 
 def build_analysis_prompt(snippet: str, policies: str, tools_json: dict, specs=None,
-                          total_lines: int = 0) -> str:
+                          total_lines: int = 0, *, control=None) -> str:
     """The user message of a review: machine, shop rules, tools, the code.
 
     specs: the spec files (specs.load_specs()), or None. With them the
@@ -99,15 +85,18 @@ def build_analysis_prompt(snippet: str, policies: str, tools_json: dict, specs=N
     cut from anything else, and a model then proposed to change the program's
     material comment to match the prompt.
     """
-    reference = review_reference(snippet, specs)
+    if control is not None and specs is not None and control.specs != specs:
+        raise SpecError("Review specs do not match the selected control")
+    profile = control.profile if control else DEFAULT_PROFILE
+    reference = review_reference(snippet, specs, profile=profile)
     shown = len(snippet.splitlines())
     cut = (f"Only lines 1-{shown} of the program's {total_lines} are shown; the rest "
            "follows after them. Do not report as missing what the rest may hold "
-           "(the retract, M30).\n\n" if total_lines > shown else "")
-    machine = specs.dialect.name if specs is not None else "FANUC 0i-TF"
+           "(the retract, program end).\n\n" if total_lines > shown else "")
+    machine = (specs or (control or load_control()).specs).dialect.name
     return (f"Machine: {machine}\nPolicies:\n{policies}\n"
             f"Tools(JSON):\n{json.dumps(tools_json, ensure_ascii=False)}\n\n"
             + (f"{reference}\n\n" if reference else "") +
             f"Code:\n```\n{snippet}\n```\n\n{cut}"
             "Task: List rule violations (line/rule/fix). Optional unified diff. "
-            f"No cosmetic changes.\n\n{FORMAT_RULES}")
+            f"No cosmetic changes.\n\n{profile.assist.FORMAT_RULES}")

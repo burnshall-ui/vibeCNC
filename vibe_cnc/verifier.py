@@ -8,13 +8,13 @@
 # before it reaches a machine. See docs/PLAN.md, step A.
 import difflib
 import re
-from collections import Counter
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Tuple
 
 from . import spec_context
 from .diagnostics import Diagnostic, blocking, is_lint_clean, weight
-from .fanuc_blocks import PROGRAM_END_CODES, read_blocks
+from .controls import DEFAULT_PROFILE
+from .specs import SpecError
 
 
 # The turns of a conversation as AIClient.chat takes them. Written out here
@@ -37,24 +37,7 @@ REPEATED = "repeated"           # a correction came back with findings an earlie
 OUT_OF_ROUNDS = "out_of_rounds"
 FAILED = "backend_failed"       # the backend answered with an error
 
-ANSWER_FORMAT = """
-
-Answer format -- the code is read out of your answer and checked by a linter:
-- Exactly one code block holding all the G-code, with a line of three backticks before and after it.
-- Inside it nothing but G-code, and comments in parentheses.
-- After it a short explanation in plain text: what the blocks do, and what you assumed.
-- No second code block, not even for one line in the explanation; name the word instead (for example Q400).
-
-Example:
-```
-G71 U1.0 R0.5
-G71 P10 Q20 U0.4 W0.1 F0.25
-```
-U1.0 R0.5: depth of cut per pass (radius) and retract.
-P10 Q20: first and last block of the contour.
-U0.4 W0.1: finishing allowance in X (diameter) and Z.
-F0.25: feed.
-"""
+ANSWER_FORMAT = DEFAULT_PROFILE.assist.ANSWER_FORMAT
 
 _SAME_FORMAT = ("Answer in the same format: the whole code again in one code block, then a short "
                 "note of what you changed. Line numbers count the lines of your code block from 1.")
@@ -63,12 +46,12 @@ _SAME_FORMAT = ("Answer in the same format: the whole code again in one code blo
 # then everything up to the next line of three backticks.
 FENCE = re.compile(r"^[ \t]*```[^\n`]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
 
-def generation_request(text: str, reference: str = "") -> str:
+def generation_request(text: str, reference: str = "", *, profile=DEFAULT_PROFILE) -> str:
     """The operator's request with the answer format the code is read out by,
     after the reference from the spec files when there is one."""
     if not reference:
-        return text.strip() + ANSWER_FORMAT
-    return f"{reference}\n\nRequest: {text.strip()}{ANSWER_FORMAT}"
+        return text.strip() + profile.assist.ANSWER_FORMAT
+    return f"{reference}\n\nRequest: {text.strip()}{profile.assist.ANSWER_FORMAT}"
 
 
 def code_blocks(answer: str) -> List[str]:
@@ -94,43 +77,10 @@ def fingerprint(findings: Iterable[Diagnostic]) -> tuple:
     return tuple(sorted((d.rule, d.token or "", d.message) for d in blocking(findings)))
 
 
-def _inventory(code: str) -> Tuple[Counter, dict, Counter]:
-    """Cycle blocks by code, tools by number (with the word as written), and
-    M-codes by number, of the code words only."""
-    cycles, tools, m_codes = Counter(), {}, Counter()
-    for block in read_blocks(code):
-        # A bare G90 or G92 S2500 from another system is no box cycle.
-        target = any(block.text(a) for a in "XZUW")
-        cycles.update(f"G{g}" for g in block.g_codes
-                      if 70 <= g <= 76 or (g in (90, 92, 94) and target))
-        for letter, digits in block.words:
-            if letter == "T" and digits.isdigit():
-                tools.setdefault(int(digits), f"T{digits}")
-        m_codes.update(block.m_codes)
-    return cycles, tools, m_codes
-
-
-def dropped(draft: str, correction: str, snippet: bool, protected=()) -> Tuple[str, ...]:
-    """What the draft had and the correction no longer has: cycle blocks,
-    tools, protected M-codes, and the program end of a program. A correction
-    that fixes a finding by deleting the cycle it is in has fixed nothing.
-    A draft that never had an M30 cannot lose it; the linter asks for one."""
-    had_cycles, had_tools, had_m = _inventory(draft)
-    has_cycles, has_tools, has_m = _inventory(correction)
-    gone = []
-    for code in sorted(had_cycles):
-        need, have = had_cycles[code], has_cycles[code]
-        if have == 0:
-            gone.append(code)
-        elif have < need:
-            gone.append(f"{need - have} of its {need} {code} blocks")
-    gone.extend(word for number, word in sorted(had_tools.items()) if number not in has_tools)
-    for m in sorted({int(code) for code in protected}):
-        if has_m[m] < had_m[m]:
-            gone.append(f"M{m}")
-    if not snippet and PROGRAM_END_CODES.intersection(had_m) and PROGRAM_END_CODES.isdisjoint(has_m):
-        gone.append("the program end (M30)")
-    return tuple(gone)
+def dropped(draft: str, correction: str, snippet: bool, protected=(), *, profile=DEFAULT_PROFILE) -> Tuple[str, ...]:
+    """Apply the same control's deletion checks even when cards are disabled."""
+    return profile.assist.dropped(draft, correction, snippet, protected,
+                                  profile.macros, profile.parser_type.tool_format)
 
 
 def _listed(findings: Iterable[Diagnostic]) -> str:
@@ -156,7 +106,7 @@ def rejection_request(gone: Iterable[str], findings: Iterable[Diagnostic]) -> st
     """Why a correction was not taken, and what is still to be corrected:
     the findings of the last attempt that was."""
     text = (f"This correction is not taken: it no longer has {', '.join(gone)}, which your first "
-            "draft had. A correction must keep every cycle and every tool of the draft. Write the "
+            "draft had. A correction must keep every cycle and every tool of the draft, including offsets and macro calls. Write the "
             "whole code again with them")
     listed = _listed(findings)
     text += (", and correct only these findings:\n" + listed + "\n\n") if listed else ".\n\n"
@@ -230,13 +180,20 @@ def verify(client, request: str, system: Optional[str], linter,
     model has not had yet. None sends the request as the operator wrote it,
     which the evals use to measure what the cards change.
     """
+    control = getattr(linter, "control", None) or getattr(client, "control", None)
+    if control is not None:
+        if specs is not None and specs != control.specs:
+            raise SpecError("Verification specs do not match the selected control")
+        if getattr(client, "control", None) not in (None, control):
+            raise SpecError("AI client and linter use different controls")
+    profile = control.profile if control is not None else DEFAULT_PROFILE
     cards: List[str] = []
     reference = ""
     if specs is not None:
-        chosen = spec_context.cards_for_request(request, specs)
+        chosen = spec_context.cards_for_request(request, specs, profile=profile)
         cards = [c.code for c in chosen]
         reference = spec_context.reference(chosen, specs.dialect)
-    conversation = [user(generation_request(request, reference))]
+    conversation = [user(generation_request(request, reference, profile=profile))]
     ok, answer = client.chat(conversation, system)
     if not ok:
         return Outcome((), None, snippet, FAILED, answer, tuple(cards))
@@ -276,7 +233,7 @@ def verify(client, request: str, system: Optional[str], linter,
             stop = NO_CODE
             break
         findings = tuple(linter.run_all(code, snippet=snippet))
-        last = Attempt(answer, code, blocks, findings, dropped(draft.code, code, snippet, protected))
+        last = Attempt(answer, code, blocks, findings, dropped(draft.code, code, snippet, protected, profile=profile))
         attempts.append(last)
         if last.rejected:
             continue

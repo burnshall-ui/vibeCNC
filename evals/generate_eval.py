@@ -241,12 +241,13 @@ def main(argv=None) -> int:
         print(f"{len(tasks)} task(s), {'without' if specs is None else 'with'} cycle cards:")
         for t in tasks:
             cards = "" if specs is None else \
-                " [" + ", ".join(c.code for c in cards_for_request(t.request, specs)) + "]"
+                " [" + ", ".join(c.code for c in cards_for_request(t.request, specs, profile=control.profile)) + "]"
             print(f"  {t.name:<18} {t.request}{cards}")
         if args.show_prompt:
-            chosen = [] if specs is None else cards_for_request(tasks[0].request, specs)
+            chosen = [] if specs is None else cards_for_request(tasks[0].request, specs, profile=control.profile)
             first = generation_request(
-                tasks[0].request, "" if specs is None else reference(chosen, specs.dialect))
+                tasks[0].request, "" if specs is None else reference(chosen, specs.dialect),
+                profile=control.profile)
             print(f"\n--- {tasks[0].name} as the model gets it ---\n{first}")
         most = len(tasks) * args.repeat * (1 + MAX_CORRECTIONS)
         print(f"\nNothing was sent. --run asks {model or '(no model set)'} ({mode}) between "
@@ -260,7 +261,7 @@ def main(argv=None) -> int:
         OUT_DIR, f"{datetime.now():%Y%m%d-%H%M%S}-{re.sub(r'[^A-Za-z0-9.-]+', '_', model)}.jsonl")
     print(f"Asking {model} ({mode}) for {len(tasks) * args.repeat} task(s); outcomes go to {out_path}")
     from vibe_cnc.ai_client import AIClient
-    records = run(tasks, AIClient(settings), LintEngine(settings, control=control), mode, model, args.repeat,
+    records = run(tasks, AIClient(settings, control=control), LintEngine(settings, control=control), mode, model, args.repeat,
                   out_path, args.keep_going, specs)
     print()
     print(summarize(records))

@@ -11,10 +11,12 @@
 import json
 import os
 
+from .controls import DEFAULT_PROFILE
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MACROS_JSON = os.path.join(HERE, "tools", "macros.json")
 
-CALL_TYPES = ("M98", "G65")
+CALL_TYPES = DEFAULT_PROFILE.macros.call_types
 
 
 def load_macros_json() -> dict:
@@ -36,6 +38,8 @@ def save_macros_json(payload: dict) -> None:
 
 def parse_macro_number(value):
     """Macro numbers arrive as int or str depending on who wrote the file."""
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -54,7 +58,7 @@ def macro_rows(payload: dict) -> list:
     return rows
 
 
-def macros_by_number(payload: dict) -> dict:
+def macros_by_number(payload: dict, *, calls=DEFAULT_PROFILE.macros) -> dict:
     """Full macro records keyed by number. Unparsable numbers are dropped."""
     macros = {}
     for item in payload.get("macro_table", []):
@@ -65,7 +69,7 @@ def macros_by_number(payload: dict) -> dict:
             "nr": number,
             "name": item.get("name", ""),
             "category": item.get("category", "") or "",
-            "call_type": item.get("call_type") or "M98",
+            "call_type": calls.normalize(item.get("call_type")),
             "description": item.get("description", "") or "",
         }
     return macros

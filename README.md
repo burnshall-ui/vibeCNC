@@ -100,7 +100,8 @@ OpenAI-compatible servers, including connection tests and key handling.
   a built-in G71 example request. Tick *Generate a piece of a program*
   only for a fragment. This skips whole-program checks such
   as the header, spindle start and program end. Tool-change clearance and
-  chuck checks still apply.
+  chuck checks still apply. The selected profile supplies the generation
+  instructions unless you set `ai.generate_prompt`. See [prompt settings](docs/ai-backends.md#what-the-backend-receives).
 
 ## Controls
 
@@ -193,6 +194,14 @@ Tool-post orientation can differ between machines. Check the convention
 against your control. When compensation needs a missing or invalid tip
 direction, the simulator falls back to the centre and warns. An explicit
 zero is valid.
+
+### Macro calls
+
+The FANUC profile supports inserting `M98 P…` and `G65 P…` from the
+[macro library](tools/macros.json). Double-click a row or use Ctrl+Space
+after the P address. A legacy record without a call type defaults to
+`M98`. Correct unknown types or out-of-range numbers in the macro editor
+before inserting them. The simulator does not execute macro bodies.
 
 ## The control model
 

@@ -12,11 +12,6 @@ from .diagnostics import Diagnostic, blocking
 class AssistFormatter:
     """Format messages with the configured palette, leaving display to the window."""
 
-    OFFLINE_GENERATION = (
-        "Offline — Gen‑Stub: G00/G01 block suggested.<br><pre style='color:#6CFF6C;'>"
-        "G00 X36. Z2.\nG01 Z0. F0.25\nG01 X-5.\nG00 X200.\n</pre>"
-    )
-
     def __init__(self, colors: dict):
         self.colors = colors
 

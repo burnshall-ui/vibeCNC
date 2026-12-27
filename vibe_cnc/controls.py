@@ -1,7 +1,10 @@
 """Resolve a runnable controller profile without importing Qt."""
 
 from dataclasses import dataclass
+from types import ModuleType
 
+from . import fanuc_assist
+from .fanuc_macros import FANUC_MACROS, FanucMacros
 from .fanuc_completion import FanucCompletion
 from .fanuc_lint import FanucRules
 from .gcode_text import EditorSyntax, FANUC_SYNTAX
@@ -16,17 +19,26 @@ class Profile:
     lint_type: type
     syntax: EditorSyntax
     completion_type: type
+    assist: ModuleType
+    macros: FanucMacros
 
 
 # Adding TOML data alone must never enable execution with a different parser.
 _PROFILES = {
     GCodeParser.CONTROL_ID: Profile(
-        GCodeParser, frozenset(f"G{g}" for g in CYCLE_CODES), FanucRules, FANUC_SYNTAX, FanucCompletion
+        parser_type=GCodeParser,
+        required_cards=frozenset(f"G{g}" for g in CYCLE_CODES),
+        lint_type=FanucRules,
+        syntax=FANUC_SYNTAX,
+        completion_type=FanucCompletion,
+        assist=fanuc_assist,
+        macros=FANUC_MACROS,
     ),
 }
 
 # Standalone views can display an analysis without loading specs or constructing a parser.
-DEFAULT_TOOL_FORMAT = _PROFILES[DEFAULT_CONTROL].parser_type.tool_format
+DEFAULT_PROFILE = _PROFILES[DEFAULT_CONTROL]
+DEFAULT_TOOL_FORMAT = DEFAULT_PROFILE.parser_type.tool_format
 
 
 @dataclass(frozen=True)
@@ -46,7 +58,8 @@ class Control:
         return self.parser_type.tool_format
 
     def new_completion(self, specs=None):
-        return self.profile.completion_type(self.specs if specs is None else specs, self.tool_format)
+        return self.profile.completion_type(self.specs if specs is None else specs, self.tool_format,
+                                            self.profile.macros)
 
     def new_parser(self, chuck_z, chuck_diameter, *, tools=None, tools_available=None):
         parser = self.parser_type(chuck_z=chuck_z, chuck_diameter=chuck_diameter, tools=tools)

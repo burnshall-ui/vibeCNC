@@ -68,8 +68,10 @@ code are optional. Severity follows the consequence.
 It lints the draft, then allows up to three corrections in the same
 conversation. Repeated findings, an unusable answer or a backend failure
 can stop the loop early. The deletion check compares cycle block counts,
-distinct T words, protected M-code counts and the presence of a program
-end against the draft. Rejections count against the limit. The verifier
+distinct T words including offsets, protected M-code counts, numeric macro
+calls by type and P number, and the presence of a program end against the
+draft. It cannot establish that the call order, arguments or effects are
+equivalent. Rejections count against the limit. The verifier
 chooses the eligible attempt with the fewest errors, breaking ties by
 warning count. The operator chooses what to put in the editor.
 
@@ -83,7 +85,8 @@ styling and scaling.
 [controls.py](../vibe_cnc/controls.py) resolves `machine.control` at
 startup. See [Selecting a controller](../README.md#selecting-a-controller)
 for the local YAML setting. Each ID in `_PROFILES` binds a parser type,
-required cycle cards, a lint rule class, editor syntax and completion rules.
+required cycle cards, a lint rule class, editor syntax, completion rules,
+macro syntax and the AI helpers for that control.
 The parser type supplies the tool format used by the rest of the profile. [specs.py](../vibe_cnc/specs.py) loads the matching TOML data.
 An unregistered ID, invalid specs or missing required cards stop startup.
 The sole implemented profile is [fanuc_0i_tf](../specs/fanuc_0i_tf/).
@@ -103,6 +106,13 @@ rules. [FanucTools](../vibe_cnc/fanuc_tools.py) reads the station and formats
 the complete call. The table, tool dialog, parser, plot and position display
 share that format. Keep the complete word for verification so changing only
 the offset remains visible to the deletion check.
+
+[FanucMacros](../vibe_cnc/fanuc_macros.py) defines the call types, number
+range and address used by the library, dialog, insertion, completion and
+correction checks. [fanuc_assist.py](../vibe_cnc/fanuc_assist.py) supplies
+examples, generation defaults, cycle recognition and the deletion check.
+The verifier owns the conversation, retry limit and ranking. Check saved
+prompt overrides and shop policies when adding a control.
 
 The editor and linter share one `Control`. Each gets a separate parser
 when needed. Completion and AI prompts use the same specs. The verifier
@@ -222,10 +232,10 @@ Paths are relative to [vibe_cnc/](../vibe_cnc/) unless linked elsewhere.
 | Area | Current dependency | Check for a second control |
 |---|---|---|
 | Editor | `FANUC_SYNTAX` in `gcode_text.py` recognizes parentheses, semicolons and address words. `fanuc_completion.py` combines spec data with starters, prefixes, axis hints and macro calls. | Test compact blocks, comments, completion and inserted text in each dialect. |
-| Tools | `fanuc_tools.py` splits station and two offset digits. The library stores numeric stations and offsets. `tool_data.py` supplies tip orientations to compensation and `stock_model.py`. FANUC lint messages and the verifier still refer to T words. | Check the selected [tool library](../tools/tools.json), offset syntax and tool-post orientation together. |
-| Macros | `macro_data.py`, `dialogs/macro_editor.py`, completion and the main window use M98/G65 and P numbers from [macros.json](../tools/macros.json). | Check editing, filtering and insertion separately from execution support. |
+| Tools | `fanuc_tools.py` splits station and two offset digits. The library stores numeric stations and offsets. `tool_data.py` supplies tip orientations to compensation and `stock_model.py`. FANUC lint messages still refer to T words. | Check the selected [tool library](../tools/tools.json), offset syntax and tool-post orientation together. |
+| Macros | `fanuc_macros.py` interprets M98/G65 and P numbers from [macros.json](../tools/macros.json). | Check editing, filtering and insertion separately from execution support. |
 | Display | `readout.py` interprets G20, G96, G98 and M05 and maps move purposes to G words. `dro_panel.py` lists motion codes. The main window labels M01. | Supply compatible modal values or adapt the display. Verify speed, feed, units and optional stops. |
-| AI and verification | `ai_client.py` defaults to FANUC generation. `analysis_prompt.py` has a fallback machine and G-code examples. `spec_context.py` scans FANUC words. `verifier.py` checks cycle, T and M inventories. `assist_format.py` and the main window supply examples. | Review default and saved prompts, [shop rules](../policies.md), snippet boundaries and deletion checks together. |
+| AI and verification | `fanuc_assist.py` selects FANUC defaults, reference words, examples and the draft inventory. The shared loop expects a single fenced program and accepts protected M codes from the linter. | Review default and saved prompts, [shop rules](../policies.md), snippet boundaries and deletion checks together. |
 | Simulation export | `camotics_bridge.py` removes some G50 limits and rewrites G96 to G97 for CAMotics. The VM copy writes the original text. | Verify each destination independently. These substitutions do not translate an entire dialect. |
 | Evaluation | [Review mutations](../evals/review_eval.py), [generation tasks](../evals/generate_eval.py), [programs](../programs/) and [fixtures](../tests/fixtures/) exercise the current profile. | Keep these as FANUC regressions and add independent cases for each new profile. |
 
