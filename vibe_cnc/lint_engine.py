@@ -236,7 +236,8 @@ class LintEngine:
                                               "and the first arc."))
 
         # 6b) A grooving cycle that steps further than its blade is wide.
-        finds.extend(self._groove_step_findings(lines, tool_map))
+        if parser is not None:
+            finds.extend(self._groove_step_findings(parser))
 
         # Open compensation at program end. A snippet may leave it on: the
         # program it goes into cancels it.
@@ -304,7 +305,7 @@ class LintEngine:
                 reported = True
         return found
 
-    def _groove_step_findings(self, lines, tools) -> List[Diagnostic]:
+    def _groove_step_findings(self, parser) -> List[Diagnostic]:
         """A grooving cycle that steps further than its blade is wide.
 
         G75 plunges, steps Q along Z and plunges again; G74 does the same into
@@ -316,11 +317,10 @@ class LintEngine:
         """
         from .tool_data import blade_width
         found = []
-        tool = None
-        for i, ln in enumerate(lines):
-            digits = ln.text("T")
-            if digits and digits.isdigit():
-                tool = tool_station(digits)
+        for i, ln in enumerate(parser.blocks):
+            if ln.line not in parser.modal:
+                continue
+            tool = parser.modal[ln.line]["tool"]
             if ln.cycle not in (74, 75):
                 continue
             g = f"G{ln.cycle}"
@@ -329,7 +329,7 @@ class LintEngine:
             # A pointed step is the decimal point rule's.
             if text is None or "." in text or not any(ln.text(a) for a in along):
                 continue
-            width = blade_width(tools.get(tool))
+            width = blade_width(parser.tool_items.get(tool))
             step = float(text) / 1000.0
             if width is None or step <= width + 1e-9:
                 continue
@@ -488,7 +488,7 @@ class LintEngine:
         if front is None or end["z"] > front[0] + 1e-9:
             return []                   # nothing cut, or clear of it
         last_move = max((move.line for move in moves), default=0)
-        if self._returned_home(lines, last_move, end["line"]):
+        if self._returned_home(parser, last_move, end["line"]):
             return []
         code = end["code"]
         return [self._f(end["line"], ERROR, "RETRACT_BEFORE_M30",
@@ -534,7 +534,7 @@ class LintEngine:
             if front is None or z > front[0] + 1e-9:
                 continue
             last_move = max((move.line for move in moves), default=0)
-            if self._returned_home(lines, last_move, change.line - 1):
+            if self._returned_home(parser, last_move, change.line - 1):
                 continue
             called = lines[change.line - 1].text("T")
             word = f"T{called}" if called else f"T{change.tool:02d}"
@@ -579,14 +579,14 @@ class LintEngine:
             return face, f"the face of the blank (STOCK comment) is at Z{face:g}"
         return face, "with no STOCK comment the face is taken at the work zero, Z0"
 
-    def _returned_home(self, lines, after: int, upto: int) -> bool:
+    def _returned_home(self, parser, after: int, upto: int) -> bool:
         """A G28 or G30 on a line after `after`, up to `upto` (line numbers).
 
         The reference return moves the tool off to the machine's home; the
         parser does not follow it there, so it is read from the code.
         """
-        return any(any(g in (28, 30) for g in lines[i].g_codes)
-                   for i in range(after, upto))
+        return any(any(g in (28, 30) for g in parser.blocks[i].g_codes)
+                   for i in range(after, upto) if i + 1 in parser.modal)
 
     def _parser_findings(self, parser, existing) -> List[Diagnostic]:
         """Warnings the parser records while building the toolpaths, and the

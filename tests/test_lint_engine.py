@@ -182,6 +182,18 @@ class LintEngineThreadingTests(unittest.TestCase):
 class LintEngineRetractTests(unittest.TestCase):
     """VC-10: G28 and the U/W words are how a Fanuc lathe retracts."""
 
+    def test_a_return_in_a_skipped_contour_clears_neither_checkpoint(self):
+        code = ("G00 X40 Z-2 M03\nG71 U1\nG71 P10 Q20\nN10 G00 X30\n"
+                "G28 U0 W0\nN20 G01 Z-5\nT0202\nM30")
+        found = LintEngine(make_cfg()).run_all(code)
+        self.assertEqual([(f.line, f.rule) for f in rules(found, "RETRACT_")],
+                         [(7, "RETRACT_BEFORE_TOOL_CHANGE"), (8, "RETRACT_BEFORE_M30")])
+
+    def test_change_is_before_the_move_and_program_end_after_it(self):
+        code = "G01 Z-5 M03\nT0202 G00 Z2 M30"
+        found = LintEngine(make_cfg()).run_all(code)
+        self.assertEqual([f.rule for f in rules(found, "RETRACT_")], ["RETRACT_BEFORE_TOOL_CHANGE"])
+
     def test_g28_counts_as_a_retract(self):
         engine = LintEngine(make_cfg())
 
@@ -572,6 +584,9 @@ class GrooveStepTests(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.assertEqual(self.found(code, tool), [])
         self.assertEqual(self.found(code.replace("T0707", "T0101")), [])
+
+    def test_unreachable_groove_is_not_a_blade_step(self):
+        self.assertFalse(self.found("M30\n" + self.G75.format(q=4000)))
 
     def test_a_pointed_step_is_left_to_the_decimal_point_rule(self):
         # Q4000. is a fault of its own; the control stops before it steps.
