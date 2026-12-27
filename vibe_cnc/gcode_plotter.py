@@ -748,16 +748,17 @@ class GCodePlotterWidget(QWidget):
                                              changes=self.playback.tools)
         self._drill_lines = self._lines_drilled()
 
+        self._redraw()
+        self.parsed.emit()
+
+    def _redraw(self):
+        """Refresh the picture without rebuilding the active playback index."""
         if not self._draw_scene():
             self._draw_empty()
-            self.parsed.emit()
             return
-
         self._fit_view()
         self._update_motion()
-        # Async rendering for better performance
         self.canvas.draw_idle()
-        self.parsed.emit()
 
     # --- rendering the layers ----------------------------------------------
 
@@ -1139,9 +1140,10 @@ class GCodePlotterWidget(QWidget):
         # tolerates, so the old limits would otherwise survive the reset.
         self._last_xlim = None
         self._last_ylim = None
-        self._drawn_code = None
-        if self.pending_code:
+        if self.pending_code != self._drawn_code:
             self._do_update()
+        elif self.toolpath is not None:
+            self._redraw()
 
     def _show_view_menu(self):
         menu = QMenu(self)

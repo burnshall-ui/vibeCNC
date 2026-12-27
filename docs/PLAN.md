@@ -51,7 +51,7 @@ vibe_cnc/
 ├── lint_cycles.py          cycle-card and grooving blade checks
 ├── lint_machine.py         spindle, compensation and clearance checks on executed moves
 ├── plot_geometry.py        automatic view bounds and zoom stability (GUI-free)
-├── playback.py             line / cycle-step / timeline indexing (GUI-free)
+├── playback.py             playback controller, timing, timeline and tool lookup (GUI-free)
 └── ... everything that exists stays
 specs/fanuc_0i_tf/
 ├── dialect.toml       (B)  system A; G and M codes with a short text (feeds autocomplete)

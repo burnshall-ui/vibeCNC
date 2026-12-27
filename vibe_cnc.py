@@ -28,6 +28,7 @@ from vibe_cnc.fonts import mono_families, mono_css
 from vibe_cnc.fold_panel import FoldPanel
 from vibe_cnc.dro_panel import DroPanel
 from vibe_cnc.timeline import Timeline
+from vibe_cnc.playback import PlaybackController, PlaybackFrame
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -78,16 +79,9 @@ class Main(QMainWindow):
         self._ai_busy = False
 
         # --- Simulation State ---
-        self.sim_state = "STOPPED"  # STOPPED, RUNNING, PAUSED
-        self.sim_current_line = 0
-        self.sim_move = 0  # Moves of the current line already played; a cycle makes many
-        self.sim_shown_line = 0  # Last line the run state display was told about
-        self.sim_lines = []
-        self.sim_timer = QTimer()
+        self.playback = PlaybackController()
+        self.sim_timer = QTimer(self)
         self.sim_timer.timeout.connect(self._sim_step)
-
-        # Playback tempo, from the timeline's speed buttons: 1 is the normal pace.
-        self.sim_speed = 1.0
 
         # --- Settings & Managers ---
         cfg_path = os.path.join(HERE, "config.yaml")
@@ -788,180 +782,115 @@ class Main(QMainWindow):
         self.lblRunState.setText(text)
         self.lblRunState.setStyleSheet(f"color:{colour};")
 
-    # --- Simulation Engine ---
-    def _sim_start(self):
-        """Starts or resumes the simulation"""
-        if self.sim_state == "STOPPED":
-            # A start can beat the editor's delayed redraw.
-            code = self.editor.toPlainText()
-            self.plotter.set_gcode(code)
-            self.sim_lines = [line.strip() for line in code.split('\n')]
-            self.sim_current_line = 0
-            self.sim_move = 0
-            self.sim_state = "RUNNING"
-            self.dro.clear()
+    # --- Playback controls and display ---
+    @property
+    def sim_state(self):
+        return self.playback.state
 
-            # Live-Drawing: Start at line 0 (nothing drawn)
+    @property
+    def sim_current_line(self):
+        return self.playback.current_line
+
+    @property
+    def sim_shown_line(self):
+        return self.playback.shown_line
+
+    @property
+    def sim_move(self):
+        return self.playback.move
+
+    def _sim_start(self):
+        if self.sim_state == "RUNNING":
+            return
+        fresh = self.sim_state == "STOPPED"
+        if fresh:
+            # Start can beat the editor's delayed redraw.
+            self.plotter.set_gcode(self.editor.toPlainText())
+        self.playback.start()
+        if fresh:
+            self.dro.clear()
             self.plotter.set_live_max_line(0)
             self.timeline.set_progress(0)
-
-            self.sim_timer.start(self._sim_interval())
-
-            self.status.showMessage("Simulation running", 0)
-            self._append_system_message("Simulation started")
-
-            # Show yellow marker
             self.editor.set_sim_line(1)
-            self.sim_shown_line = 0
-            self._update_run_state()
-
-        elif self.sim_state == "PAUSED":
-            # Resume simulation
-            self.sim_state = "RUNNING"
-            self.sim_timer.start(self._sim_interval())
-            self.status.showMessage("Simulation resumed", 0)
-            self._append_system_message("Simulation resumed")
-            self._update_run_state()
-
-    # A cycle plays back quicker than a line: a roughing cycle is dozens of
-    # moves and should not take a minute. A very long one shows several moves
-    # per tick rather than one -- it never takes more than CYCLE_MAX_TICKS
-    # ticks, however many passes it cuts.
-    CYCLE_MOVE_MS = 80
-    CYCLE_MAX_TICKS = 80
-    # Each step glides for this share of its tick: the tool travels along the
-    # move and arrives just before the next one starts.
-    GLIDE_SHARE = 0.9
-
-    def _sim_interval(self) -> int:
-        """Milliseconds per G-Code line: 200, or 500 in SINGLE BLOCK, at 1x speed."""
-        return int((500 if self.btnSingleBlock.isChecked() else 200) / self.sim_speed)
-
-    def _cycle_interval(self) -> int:
-        """Milliseconds per move of a cycle, at the timeline's speed."""
-        return int(self.CYCLE_MOVE_MS / self.sim_speed)
-
-    def _sim_step(self):
-        """Executes one simulation step: one G-Code line, or one move of a cycle"""
-        if self.sim_state != "RUNNING":
-            return
-
-        # The blocks between P and Q of a roughing cycle only describe the
-        # contour. The cycle has already cut it, and the control carries on
-        # after Q rather than running them as moves of their own.
-        skipped = self.plotter.skipped_lines()
-        while self.sim_current_line + 1 in skipped:
-            self.sim_current_line += 1
-
-        # Check if simulation is finished
-        if self.sim_current_line >= len(self.sim_lines):
-            self._sim_stop()
-            self._append_system_message("End of input")
-            return
-
-        # Get current line
-        line = self.sim_lines[self.sim_current_line]
-        line_num = self.sim_current_line + 1  # 1-based
-        self.sim_shown_line = line_num
+        self.sim_timer.start(self._sim_interval())
+        self.status.showMessage("Simulation running" if fresh else "Simulation resumed", 0)
+        self._append_system_message("Simulation started" if fresh else "Simulation resumed")
         self._update_run_state()
 
-        # Highlight line in editor + set yellow marker
-        self.editor.set_sim_line(line_num)
-        self.plotter.highlight_line(line_num)
-        block = self.editor.document().findBlockByLineNumber(self.sim_current_line)
-        if block.isValid():
-            cursor = self.editor.textCursor()
-            cursor.setPosition(block.position())
-            self.editor.setTextCursor(cursor)
-            self.editor.centerCursor()
+    def _sim_interval(self) -> int:
+        return self.playback.interval(self.btnSingleBlock.isChecked())
 
-        # Update status
-        self.status.showMessage(f"SIM line {line_num}: {line[:30]}{'...' if len(line) > 30 else ''}", 0)
+    def _cycle_interval(self) -> int:
+        return self.playback.cycle_interval()
 
-        # Live-Drawing: Draw only up to current line. A cycle is one block that
-        # makes dozens of moves; one move per tick shows the passes being cut
-        # instead of all of them appearing at once. SINGLE BLOCK keeps it a block.
-        moves = self.plotter.steps_in_line(line_num)
-        if moves > 1 and not self.btnSingleBlock.isChecked():
-            stride = -(-moves // self.CYCLE_MAX_TICKS)  # ceiling division
-            self.sim_move = min(self.sim_move + stride, moves)
-            tick = self._cycle_interval() if self.sim_move < moves else self._sim_interval()
-            self.plotter.set_live_step(line_num, self.sim_move,
-                                       glide_ms=int(tick * self.GLIDE_SHARE))
-            self._show_block(line_num)
-            if self.sim_move < moves:
-                self.sim_timer.setInterval(self._cycle_interval())
-                return  # still on this line; the next tick plays the next move
+    def _sim_step(self):
+        frame = self.playback.step(single_block=self.btnSingleBlock.isChecked(),
+                                   optional_stop=self.btnOptStop.isChecked())
+        if frame is None:
+            return
+        if frame.line:
+            block = self.editor.document().findBlockByLineNumber(frame.line - 1)
+            if block.isValid():
+                cursor = self.editor.textCursor()
+                cursor.setPosition(block.position())
+                self.editor.setTextCursor(cursor)
+                self.editor.centerCursor()
+            self._show_frame(frame)
+        if self.sim_state == "STOPPED":
+            self._clear_sim_display()
+            self._append_system_message(f"Program finished ({frame.code})" if frame.code
+                                        else "End of input")
+        elif self.sim_state == "PAUSED":
+            self.sim_timer.stop()
+            if frame.code:
+                label = "OPTIONAL STOP" if frame.reason == "optional" else "PROGRAM STOP"
+                message = f"{frame.code} - {label} (line {frame.line})"
+                self._append_system_message(message)
+                self.status.showMessage(message, 0)
+            else:
+                self.status.showMessage("Simulation paused", 0)
         else:
-            self.plotter.set_live_max_line(
-                line_num, glide_ms=int(self._sim_interval() * self.GLIDE_SHARE))
-            self._show_block(line_num)
-        self.sim_move = 0
-        self.sim_timer.setInterval(self._sim_interval())
-
-        self.sim_current_line += 1
-        stop = self.plotter.analysis.stops.get(line_num)
-        if stop and stop.kind == "end":
-            self._sim_stop()
-            self._append_system_message(f"Program finished ({stop.code})")
-            return
-
-        if stop and (stop.kind == "pause" or self.btnOptStop.isChecked()):
-            self._sim_pause()
-            label = "OPTIONAL STOP" if stop.kind == "optional" else "PROGRAM STOP"
-            message = f"{stop.code} - {label} (line {line_num})"
-            self._append_system_message(message)
-            self.status.showMessage(message, 0)
-            return
-
-        # SINGLE BLOCK: Pause after one line
-        if self.btnSingleBlock.isChecked():
-            self._sim_pause()
+            self.sim_timer.setInterval(frame.interval_ms)
+            text = self.playback.lines[frame.line - 1]
+            self.status.showMessage(f"SIM line {frame.line}: {text[:30]}{'...' if len(text) > 30 else ''}", 0)
 
     def _sim_pause(self):
-        """Pauses the simulation"""
         if self.sim_state == "RUNNING":
-            self.sim_state = "PAUSED"
+            self.playback.pause()
             self.sim_timer.stop()
             self.status.showMessage("Simulation paused", 0)
             self._update_run_state()
 
     def _sim_stop(self):
-        """Stops the simulation completely"""
-        self.sim_state = "STOPPED"
+        self.playback.reset()
+        self._clear_sim_display()
+
+    def _clear_sim_display(self):
         self.sim_timer.stop()
-        self.sim_current_line = 0
-        self.sim_move = 0
-        self.sim_lines = []
         self.status.showMessage("Simulation stopped", 3000)
-        self.sim_shown_line = 0
         self._update_run_state()
-
-        # Remove yellow marker
         self.editor.clear_sim_line()
-
-        # Clear the position display and the playhead
         self.dro.clear()
         self.timeline.clear_progress()
-
-        # Reset live drawing (show all lines)
         self.plotter.clear_live_max_line()
 
-    def _modal_at(self, line_num: int):
-        """The parser's modal state after a line, or the nearest one before it."""
-        modal = self.plotter.analysis.modal
-        for line in range(line_num, 0, -1):
-            if line in modal:
-                return modal[line]
-        return None
-
-    def _show_block(self, line_num: int):
-        """Tells the position display which block runs: its modal state, its tool, its text."""
-        modal = self._modal_at(line_num)
-        tool = self.plotter.analysis.tool_items.get((modal or {}).get('tool') or 0)
-        self.dro.set_state(modal, tool)
-        text = self.sim_lines[line_num - 1] if 0 < line_num <= len(self.sim_lines) else ''
-        self.dro.set_block(text)
+    def _show_frame(self, frame: PlaybackFrame):
+        """Keep the editor, tool, readout and playhead together on steps and seeks."""
+        self.editor.set_sim_line(frame.line or 1)
+        self.plotter.highlight_line(frame.line or 1)
+        if frame.step is None:
+            self.plotter.set_live_max_line(frame.line, glide_ms=frame.glide_ms)
+        else:
+            self.plotter.set_live_step(frame.line, frame.step, glide_ms=frame.glide_ms)
+        if frame.line:
+            modal = self.playback.modal_at(frame.line)
+            tool = self.playback.analysis.tool_items.get((modal or {}).get('tool') or 0)
+            self.dro.set_state(modal, tool)
+            self.dro.set_block(self.playback.lines[frame.line - 1])
+        else:
+            self.dro.clear()
+            self.timeline.set_progress(0)
+        self._update_run_state()
 
     def _on_tool_moved(self, x: float, z: float, made: int, gliding: float, move: str):
         """The simulation moved the tool: the display and the playhead follow."""
@@ -971,56 +900,28 @@ class Main(QMainWindow):
         self.timeline.set_progress(made, gliding)
 
     def _on_program_parsed(self):
-        """A program was drawn: the timeline gets its moves, each as long as it plays."""
-        moves = self.plotter.analysis.toolpath.moves
-        if not moves:
-            self.timeline.set_moves([], [])
-            return
-        share = self.CYCLE_MOVE_MS / 200.0
-        weights = [share if self.plotter.steps_in_line(move.line) > 1 else 1.0
-                   for move in moves]
-        self.timeline.set_moves(weights, self.plotter.move_colours())
+        self.playback.load(self.plotter.analysis, self.plotter.playback)
+        self.timeline.set_moves(self.playback.index.weights(), self.plotter.move_colours())
 
     def _set_sim_speed(self, speed: float):
-        self.sim_speed = speed
+        self.playback.set_speed(speed)
         if self.sim_state == "RUNNING":
             self.sim_timer.setInterval(self._sim_interval())
         self.status.showMessage(f"Playback at {speed:g}x", 2000)
 
     def _sim_seek(self, made: int):
-        """Jumps the playback to the point where `made` moves have been made.
-
-        From a stopped simulation it starts one, held at that point; a running
-        one carries on from there.
-        """
-        if self.sim_state == "STOPPED":
-            code = self.editor.toPlainText()
-            self.plotter.set_gcode(code)
-            if not self.plotter.toolpath.moves:
-                return
-            self.sim_lines = [line.strip() for line in code.split('\n')]
-            self.sim_state = "PAUSED"
+        fresh = self.sim_state == "STOPPED"
+        if fresh:
+            self.plotter.set_gcode(self.editor.toPlainText())
+        frame = self.playback.seek(made)
+        if frame is None:
+            return
+        if fresh:
             self.sim_timer.stop()
             self._append_system_message("Simulation held at the timeline position")
-        line, step = self.plotter.playback.position(made)
-        if line == 0:
-            self.sim_current_line, self.sim_move = 0, 0
-            self.plotter.set_live_max_line(0)
-            self.dro.clear()
-            self.timeline.set_progress(0)
-        else:
-            if step < self.plotter.steps_in_line(line):
-                # Part way through a cycle: the next tick plays its next move.
-                self.sim_current_line, self.sim_move = line - 1, step
-                self.plotter.set_live_step(line, step)
-            else:
-                self.sim_current_line, self.sim_move = line, 0
-                self.plotter.set_live_max_line(line)
-            self._show_block(line)
-        self.sim_shown_line = line
-        self.editor.set_sim_line(line or 1)
-        self.plotter.highlight_line(line or 1)
-        self._update_run_state()
+        if self.sim_state == "RUNNING":
+            self.sim_timer.setInterval(self._sim_interval())
+        self._show_frame(frame)
 
     def resizeEvent(self, e):
         super().resizeEvent(e); self._apply_scaling()

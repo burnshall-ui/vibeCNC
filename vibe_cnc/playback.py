@@ -1,8 +1,17 @@
-"""Translate between source lines, cycle steps and the timeline without Qt."""
+"""Program playback, timing and tool lookup without Qt."""
 
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
+from itertools import groupby
+from typing import Literal
 
-from .ir import Toolpath
+from .ir import ProgramAnalysis, Toolpath
+
+LINE_MS = 200
+SINGLE_BLOCK_MS = 500
+CYCLE_MOVE_MS = 80
+CYCLE_MAX_TICKS = 80
+GLIDE_SHARE = 0.9
 
 
 def tool_at(line, changes):
@@ -48,3 +57,134 @@ class PlaybackIndex:
         count = min(count, len(self.lines))
         line = self.lines[count - 1]
         return line, count - bisect_left(self.lines, line)
+
+    def weights(self) -> list[float]:
+        """One timeline stretch per move, shorter for moves in a cycle."""
+        weights = []
+        for _, group in groupby(self.lines):
+            count = sum(1 for _ in group)
+            weights.extend([CYCLE_MOVE_MS / LINE_MS if count > 1 else 1.] * count)
+        return weights
+
+
+@dataclass(frozen=True)
+class PlaybackFrame:
+    """One display update. A missing step shows the entire source line."""
+    line: int
+    step: int | None = None
+    interval_ms: int = 0
+    glide_ms: int = 0
+    reason: Literal['pause', 'optional', 'single', 'end', 'eof'] | None = None
+    code: str | None = None
+
+
+class PlaybackController:
+    """Advance through a completed parse without a clock or a rendering backend.
+
+    current_line counts completed source rows. During a cycle, move counts
+    movements already played in the next row. shown_line is one-based, or
+    zero before playback. Pausing preserves all three.
+    """
+
+    def __init__(self):
+        self.speed = 1.0
+        self.load(ProgramAnalysis())
+
+    def load(self, analysis: ProgramAnalysis, index: PlaybackIndex | None = None):
+        self.analysis = analysis
+        self.index = index if index is not None else PlaybackIndex(analysis.toolpath)
+        # Keep the editor's last empty row even when splitlines() omits it.
+        self.lines = tuple(line.strip() for line in (analysis.source or '').split('\n'))
+        self.reset()
+
+    def reset(self):
+        self.state = 'STOPPED'
+        self.current_line = 0
+        self.move = 0
+        self.shown_line = 0
+
+    def start(self):
+        self.state = 'RUNNING'
+
+    def pause(self):
+        if self.state == 'RUNNING':
+            self.state = 'PAUSED'
+
+    def set_speed(self, speed: float):
+        if speed <= 0:
+            raise ValueError('Playback speed must be positive')
+        self.speed = speed
+
+    def line_interval(self, single_block=False) -> int:
+        return int((SINGLE_BLOCK_MS if single_block else LINE_MS) / self.speed)
+
+    def cycle_interval(self) -> int:
+        return int(CYCLE_MOVE_MS / self.speed)
+
+    def interval(self, single_block=False) -> int:
+        if self.move and not single_block:
+            return self.cycle_interval()
+        return self.line_interval(single_block)
+
+    def modal_at(self, line: int):
+        """Modal state of this row, falling back to the last executed row."""
+        modal = self.analysis.modal
+        for number in range(line, 0, -1):
+            if number in modal:
+                return modal[number]
+        return None
+
+    def seek(self, count: int) -> PlaybackFrame | None:
+        """Land after count moves. The next tick continues from that boundary."""
+        if not self.index.lines:
+            return None
+        if self.state == 'STOPPED':
+            self.state = 'PAUSED'
+        line, step = self.index.position(count)
+        self.shown_line = line
+        if step < len(self.index.indices(line)):
+            self.current_line, self.move = line - 1, step
+            return PlaybackFrame(line, step)
+        self.current_line, self.move = line, 0
+        return PlaybackFrame(line)
+
+    def step(self, *, single_block=False, optional_stop=False) -> PlaybackFrame | None:
+        """Play one tick. Only the last tick of a block can trigger its stop."""
+        if self.state != 'RUNNING':
+            return None
+
+        # P/Q contour rows are already included in the cycle's own path.
+        line = self.current_line + 1
+        while line in self.analysis.toolpath.skipped:
+            line += 1
+        if line > len(self.lines):
+            self.reset()
+            return PlaybackFrame(0, reason='eof')
+
+        self.shown_line = line
+        self.current_line = line - 1
+        moves = len(self.index.indices(line))
+        step = None
+        if moves > 1 and not single_block:
+            # Group long cycles into at most CYCLE_MAX_TICKS display updates.
+            stride = (moves + CYCLE_MAX_TICKS - 1) // CYCLE_MAX_TICKS
+            step = min(self.move + stride, moves)
+            if step < moves:
+                self.move = step
+                tick = self.cycle_interval()
+                return PlaybackFrame(line, step, tick, int(tick * GLIDE_SHARE))
+
+        self.current_line, self.move = line, 0
+        tick = self.line_interval(single_block)
+        stop = self.analysis.stops.get(line)
+        reason = code = None
+        if stop and stop.kind == 'end':
+            reason, code = stop.kind, stop.code
+            self.reset()
+        elif stop and (stop.kind == 'pause' or optional_stop):
+            reason, code = stop.kind, stop.code
+            self.pause()
+        elif single_block:
+            reason = 'single'
+            self.pause()
+        return PlaybackFrame(line, step, tick, int(tick * GLIDE_SHARE), reason, code)

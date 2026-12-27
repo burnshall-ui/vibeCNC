@@ -751,6 +751,35 @@ class PlaybackPanelTests(PanelCase):
         self.assertEqual((win.sim_current_line, win.sim_move), (4, 3))
         self.assertEqual(win.plotter._moves_reached(), first + 3)
 
+    def test_running_seek_refit_and_speed_change_preserve_the_cycle(self):
+        win = self.cycle_window()
+        self.start(win)
+        first = win.plotter.playback.indices(5).start
+        win._sim_seek(first + 3)
+        win.plotter.set_mirror(False)
+        win.timeline.set_speed(2.)
+        self.assertIs(win.playback.index, win.plotter.playback)
+        self.assertIs(win.playback.analysis, win.plotter.analysis)
+        self.assertEqual(win.sim_timer.interval(), 40)
+        self.assertEqual((win.sim_state, win.sim_move), ("RUNNING", 3))
+        self.step(win)
+        self.assertEqual(win.plotter._moves_reached(), first + 4)
+        win.btnSingleBlock.setChecked(True)
+        self.step(win)
+        self.assertEqual((win.sim_state, win.sim_shown_line), ("PAUSED", 5))
+        self.assertEqual(win.plotter._moves_reached(), win.plotter.playback.indices(5).stop)
+        self.start(win)
+        self.step(win)
+        self.assertEqual(win.sim_shown_line, 10)
+
+    def test_reloading_tools_discards_a_held_cycle_position(self):
+        win = self.cycle_window()
+        win._sim_seek(4)
+        win._on_tools_changed()
+        self.assertEqual((win.sim_state, win.sim_move), ("STOPPED", 0))
+        self.assertIsNone(win.timeline.made)
+        self.assertIs(win.playback.analysis, win.plotter.analysis)
+
     def test_the_speed_buttons_set_the_tempo(self):
         win = self.window()
 
