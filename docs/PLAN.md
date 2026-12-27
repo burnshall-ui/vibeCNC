@@ -4,9 +4,6 @@ This is the project's architecture plan. Where older design notes differ,
 follow this document. The implemented profile is **FANUC 0i-TF, G-code
 system A**. No second controller has been selected.
 
-See the [architecture review](architecture-review.md) for the current and
-proposed data flows, reproduced gaps and estimates for a second profile.
-
 Vibe CNC simulates. A person must verify every program before machine use.
 See the [safety warning](../README.md) and [model limits](../README.md#the-control-model).
 Manual checks, automated tests and model evaluations cannot establish
