@@ -42,7 +42,7 @@ def word(text: str):
 
 def code_only(line: str) -> str:
     """One line without its comments: parentheses, and everything after ';'."""
-    return re.sub(r';.*', '', re.sub(r'\(.*?\)', '', line))
+    return re.sub(r';.*', '', re.sub(r'\([^)]*(?:\)|$)', '', line))
 
 
 # What ends the program: M30, M02, and M99 at the end of a subprogram. Also

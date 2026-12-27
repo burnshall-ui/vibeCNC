@@ -618,6 +618,25 @@ class CardRuleTests(unittest.TestCase):
         self.assertEqual(len(self.found("G75 X26. P1.5 F0.05", "DECIMAL_POINT")), 1)
 
 
+class ContourCommentTests(unittest.TestCase):
+    def test_only_a_second_executable_axis_selects_type_two(self):
+        engine = LintEngine(make_cfg())
+        for g, depth, axis, other, inc in ((71, "U", "X", "Z", "W"), (72, "W", "Z", "X", "U")):
+            code = (f"G00 {axis}40\nG{g} {depth}1 R0.5\nG{g} P100 Q130\n"
+                    f"N100 G00 {axis}30.{{}}\nG01 {other}-5.\n{axis}26.\nN130 {other}-10.")
+            for suffix in ("", f" ({other}0)", f"; {inc}0", f" ({other}0", f" {other}0", f" {inc}0"):
+                with self.subTest(g=g, suffix=suffix):
+                    found = engine.run_all(code.format(suffix), snippet=True)
+                    expected = [] if suffix.strip().startswith((other, inc)) else [3]
+                    self.assertEqual([f.line for f in rules(found, "CYCLE_CONTOUR_TURNS_BACK")],
+                                     expected)
+
+    def test_the_index_and_the_contour_reader_see_the_same_labels(self):
+        code = ("G00 X40\nG71 U1\nG71 P100 Q130\n(comment)N100 G00 X30\n"
+                "G01 Z-5\n; N130\n(N130\n(face) N130 Z-10")
+        self.assertFalse(rules(LintEngine(make_cfg()).run_all(code, snippet=True), "CYCLE_"))
+
+
 class ContourReferenceTests(unittest.TestCase):
     def check_missing(self, call, line):
         from tests.test_stock_model import WELLE

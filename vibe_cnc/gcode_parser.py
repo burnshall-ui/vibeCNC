@@ -169,7 +169,7 @@ class GCodeParser:
         program end are left on the parser."""
         self.reset()
 
-        lines = gcode.split('\n')
+        lines = [code_only(raw).strip() for raw in gcode.split('\n')]
         # The roughing cycle needs to reach the contour blocks by their N
         # number, and then keep the main loop from running them a second time:
         # between P and Q they describe a shape, they are not moves of their
@@ -180,10 +180,9 @@ class GCodeParser:
         self._skip = set()
         stock = self._read_stock(gcode)
 
-        for line_num, line in enumerate(lines, 1):
+        for line_num, block in enumerate(lines, 1):
             if line_num in self._skip:
                 continue
-            block = code_only(line).strip()
             self._parse_line(block, line_num)
             self.modal[line_num] = self._modal()
             stop = block_stop(block)
@@ -220,7 +219,7 @@ class GCodeParser:
         tape end '%' closes the file: nothing after it is read at all.
         """
         for line_num in range(end_line + 1, len(lines) + 1):
-            text = code_only(lines[line_num - 1]).strip()
+            text = lines[line_num - 1]
             if text.startswith('%'):
                 return
             if text:
@@ -849,7 +848,7 @@ class GCodeParser:
         points = []
         for offset in range(start_line, end_line + 1):
             seen = len(reader._moves)
-            reader._parse_line(code_only(self._lines[offset - 1]).strip(), offset)
+            reader._parse_line(self._lines[offset - 1], offset)
             for arc in reader._moves[seen:]:
                 if isinstance(arc, Arc):
                     points.extend(reader._sample_arc(arc)[1:])
@@ -886,7 +885,7 @@ class GCodeParser:
           switched on before the cycle and off after the contour;
         - the N numbers P and Q name occur once in the program.
         """
-        first = code_only(self._lines[start_line - 1]).strip()
+        first = self._lines[start_line - 1]
         if code in (71, 72, 73) and not self._RAPID_OR_LINEAR.search(first):
             self._warn(start_line, 'CONTOUR_FIRST_BLOCK',
                        f'G{code}: the first contour block N{first_block} has no G00 or G01 of '
@@ -899,7 +898,7 @@ class GCodeParser:
                            f'G{code}: the first contour block N{first_block} does not move '
                            f'{axis} — the control stops with alarm PS0325')
         for offset in range(start_line, end_line + 1):
-            if self._COMPENSATION.search(code_only(self._lines[offset - 1])):
+            if self._COMPENSATION.search(self._lines[offset - 1]):
                 self._warn(offset, 'CONTOUR_COMPENSATION',
                            f'G40, G41 or G42 between P{first_block} and Q{last_block} — the '
                            'control stops with alarm PS0325; switch compensation on before '
