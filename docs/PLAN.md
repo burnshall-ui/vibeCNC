@@ -307,6 +307,49 @@ In three steps, each with every test green:
    it reads the program, not in one number. A test can move to the
    toolpath whenever it is touched.
 
+### Parser and lint follow the same program (2026-12-27)
+
+`fanuc_blocks.py` keeps the source line, executable text and written words.
+The parser and cycle cards share the same blocks. A padded G075 is G75.
+A trailing point in P or Q still matters. An unfinished parenthesis hides
+the rest of that editor line. Protected signals and STOCK still need the
+original text.
+
+`fanuc_cycles.py` works out passes. `compensation.py` offsets moves and
+`collision.py` clips them against the chuck. The parser owns modal state,
+stops and diagnostics. Editor lint reuses a completed parse for the same
+text and chuck. Edits awaiting redraw use the editor's tool
+table in a separate parse. A tool edit invalidates the plot. Each verifier
+draft gets its own analysis.
+
+- `lint_cycles.py` checks the written words against the cards even when
+  the simulator can draw a path. A range error only explains a missing
+  depth on the same cycle, line and address. The G71 setup and the failed
+  call can therefore each have a finding.
+- G70 needs P and Q. In G71 through G73 either word identifies a call.
+  An incomplete call gives `CYCLE_REFERENCE_MISSING` at that line and
+  supplies no setup values. Without a range the simulator cannot know
+  which blocks to skip. Later blocks remain visible and the diagnostic
+  flags the path as uncertain. Unknown labels keep `CYCLE_BLOCKS_MISSING`.
+- `lint_machine.py` follows executed moves and spindle state. Cycle setups
+  also need a spindle start in a whole program. G41/G42 entry is judged
+  on the first move under compensation. Clearance is judged before the
+  tool change and after the last move at program end. A skipped G28
+  counts at neither point. Code after M30 still gets `CODE_AFTER_END`.
+- An explicit tip zero is a choice. A missing or invalid direction still
+  falls back to the centre with a warning when compensation needs it.
+  `TOOL_LIBRARY_UNAVAILABLE` reports a failed read at compensation.
+
+The six local samples and three fixtures kept their moves, compensated
+paths, tool changes, stock profiles, skipped lines, modal states, stops,
+collisions and findings. The 25 review mutations and 86 saved generation
+attempts kept their findings too. One lint of the 34-line shaft went from
+343 comment removals to 34 and from four tool table reads to one.
+
+These are offline comparisons. Recovery after a malformed call, cycle
+expansion and machine-specific turret clearance remain unverified on
+the Takisawa. Human review is still required before machine use.
+
 ### Later
 
 | Topic | When |
