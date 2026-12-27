@@ -24,6 +24,9 @@ paths:
   sim_share: \\linuxcnc-vm\sim\incoming
 
 machine:
+  # Control spec folder under specs/. Currently only fanuc_0i_tf ships.
+  control: fanuc_0i_tf
+
   # Z of the chuck face. Anything behind it is inside the chuck.
   chuck_z_limit: -100.0
 

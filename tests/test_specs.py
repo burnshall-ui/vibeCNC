@@ -13,7 +13,10 @@ from types import SimpleNamespace
 from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.lint_engine import LintEngine, is_snippet
-from vibe_cnc.specs import SPEC_DIR, SpecError, Word, load_card, load_dialect, load_specs
+from vibe_cnc.specs import (
+    DEFAULT_CONTROL, SPEC_DIR, SpecError, Word, available_controls, control_dir,
+    control_of, load_card, load_dialect, load_specs,
+)
 
 GOOD_CARD = '''
 code = "G99"
@@ -264,6 +267,17 @@ verified = false
         load_dialect(os.path.join(SPEC_DIR, "dialect.toml"))
         for name in os.listdir(os.path.join(SPEC_DIR, "cycles")):
             load_card(os.path.join(SPEC_DIR, "cycles", name))
+
+    def test_control_selection_defaults_and_rejects_unknown_names(self):
+        self.assertIn(DEFAULT_CONTROL, available_controls())
+        self.assertEqual(control_of(SimpleNamespace(data={})), DEFAULT_CONTROL)
+        self.assertEqual(control_of(SimpleNamespace(data={"machine": {"control": "other"}})), "other")
+        self.assertIs(load_specs(), load_specs(control=DEFAULT_CONTROL))
+        with self.assertRaises(SpecError) as unknown:
+            control_dir("no_such_control")
+        self.assertIn("no_such_control", str(unknown.exception))
+        with self.assertRaises(SpecError):
+            control_dir("../fanuc_0i_tf")
 
 
 if __name__ == "__main__":

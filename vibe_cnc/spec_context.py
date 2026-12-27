@@ -20,9 +20,8 @@ MAX_CARDS = 3
 _G_WORD = re.compile(r"(?<![A-Z])G0*(\d+)(?!\d)", re.IGNORECASE)
 
 HEADER = ("Reference from this simulator's spec files: the control's codes, and the cards of "
-          "the cycles concerned. They were checked against the FANUC 0i-F lathe operator's "
-          "manual (B-64604EN-1/01); [manual ...] names the section that says so. What is "
-          "marked not verified was not checked on the machine.")
+          "the cycles concerned. [manual ...] names the manual section that supports an "
+          "assumption. What is marked not verified was not checked on the machine.")
 
 
 # ---- which cards -------------------------------------------------------------------

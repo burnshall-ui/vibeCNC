@@ -17,7 +17,7 @@ from vibe_cnc.macro_model import MacroModel
 from vibe_cnc.gcode_highlighter import GCodeHighlighter, GCodeEditor, TitlePanel
 from vibe_cnc.diagnostics import blocking, errors, summary
 from vibe_cnc.lint_engine import LintEngine
-from vibe_cnc.specs import load_specs
+from vibe_cnc.specs import control_of, load_specs
 from vibe_cnc import verifier
 from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, cut_note, read_policies
 from vibe_cnc.ai_client import AIClient, backend_of
@@ -93,8 +93,9 @@ class Main(QMainWindow):
         cfg_path = os.path.join(HERE, "config.yaml")
         self.cfg = SettingsManager(cfg_path)
         self.cfg_colors = self.cfg.colors()
+        self.specs = load_specs(control=control_of(self.cfg))
         self.ai = AIClient(self.cfg)
-        self.linter = LintEngine(self.cfg)
+        self.linter = LintEngine(self.cfg, specs=self.specs)
         self.camotics = CamoticsBridge(self.cfg)
 
         # --- LEFT: Tools/Macros with tabs ---
@@ -153,7 +154,8 @@ class Main(QMainWindow):
         self.title_center = TitlePanel("PROGRAM (EDIT) — Vibe CNC", self.editor, self.cfg_colors)
         
         # --- Autocomplete: Install after Editor + Models ---
-        self.completer = install_completer(self.editor, self.table.model(), self.macroTable.model())
+        self.completer = install_completer(self.editor, self.table.model(),
+                                           self.macroTable.model(), specs=self.specs)
 
         # --- Assist: chat ---
         self.chat = QTextEdit(); self.chat.setReadOnly(True)
@@ -609,7 +611,7 @@ class Main(QMainWindow):
         """On the worker thread: draft, lint and correct, all of it, so the
         window gets one result. The linter only reads its config here."""
         return True, verifier.verify(self.ai, request, self.ai.generate_prompt(), self.linter,
-                                     snippet=snippet, specs=load_specs())
+                                     snippet=snippet, specs=self.specs)
 
     def _handle_generate_response(self, ok: bool, resp, who: str):
         """The answer the loop ended with, then what the linter says of it.
@@ -1327,7 +1329,7 @@ class Main(QMainWindow):
         # what the eval measures is what this button sends.
         prompt = build_analysis_prompt(snippet,
                                        read_policies(os.path.join(HERE, "policies.md")),
-                                       self.table.model().payload, load_specs(), total)
+                                       self.table.model().payload, self.specs, total)
         # ask() picks the backend, as for a generation. Choosing it here sent
         # every mode but "claude" to Ollama, "anthropic" included.
         role = "Claude" if backend_of(self.cfg.data['ai']) == 'claude' else "LLM"

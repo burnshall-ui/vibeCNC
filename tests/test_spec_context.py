@@ -140,6 +140,7 @@ class TextTests(unittest.TestCase):
         self.assertEqual(reference([]), "")
         text = reference([SPECS.cycles["G76"]], SPECS.dialect)
         self.assertTrue(text.startswith(HEADER))
+        self.assertNotIn("B-64604EN-1/01", HEADER)
         self.assertLess(text.index("Control: "), text.index("G76 -- "))
         self.assertNotIn("Control: ", reference([SPECS.cycles["G76"]]))
 

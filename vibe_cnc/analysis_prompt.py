@@ -104,7 +104,8 @@ def build_analysis_prompt(snippet: str, policies: str, tools_json: dict, specs=N
     cut = (f"Only lines 1-{shown} of the program's {total_lines} are shown; the rest "
            "follows after them. Do not report as missing what the rest may hold "
            "(the retract, M30).\n\n" if total_lines > shown else "")
-    return (f"Machine: FANUC 0i-TF\nPolicies:\n{policies}\n"
+    machine = specs.dialect.name if specs is not None else "FANUC 0i-TF"
+    return (f"Machine: {machine}\nPolicies:\n{policies}\n"
             f"Tools(JSON):\n{json.dumps(tools_json, ensure_ascii=False)}\n\n"
             + (f"{reference}\n\n" if reference else "") +
             f"Code:\n```\n{snippet}\n```\n\n{cut}"

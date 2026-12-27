@@ -77,6 +77,27 @@ class CompleterTests(unittest.TestCase):
                     if code[:1] in "GM" and code[1:].isdigit():
                         self.assertTrue(description, code)
 
+    def test_completer_uses_injected_specs_even_without_fanuc_cycles(self):
+        from vibe_cnc.specs import Dialect, Source, Specs
+        custom = Specs(
+            Dialect(
+                name="Custom Control",
+                source=Source("test", False),
+                g_codes={"G00": "Rapid", "G95": "Feed per rev"},
+                m_codes={"M03": "Spindle CW"},
+                machine_specific=(),
+                notes=(),
+                path="custom/dialect.toml",
+            ),
+            cycles={},
+        )
+        completer = GCodeCompleter(specs=custom)
+        self.assertEqual(dict(zip(*completer.get_context_suggestions("G9"))),
+                         {"G95": "Feed per rev"})
+        # Empty and fallback lookups skip missing Fanuc codes instead of crashing.
+        self.assertNotIn("G71", dict(zip(*completer.get_context_suggestions(""))))
+        self.assertIn("G00", dict(zip(*completer.get_context_suggestions("?"))))
+
 
 if __name__ == "__main__":
     unittest.main()

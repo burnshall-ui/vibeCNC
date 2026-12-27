@@ -15,7 +15,9 @@ from functools import lru_cache
 from typing import Dict, Optional, Tuple
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SPEC_DIR = os.path.join(ROOT, "specs", "fanuc_0i_tf")
+SPECS_ROOT = os.path.join(ROOT, "specs")
+DEFAULT_CONTROL = "fanuc_0i_tf"
+SPEC_DIR = os.path.join(SPECS_ROOT, DEFAULT_CONTROL)
 
 LETTERS = frozenset("ABCDEFHIJKLMOPQRSTUVWXYZ")    # every address a block can carry but G and N
 
@@ -356,17 +358,57 @@ def load_dialect(path: str) -> Dialect:
 @dataclass(frozen=True)
 class Specs:
     dialect: Dialect
-    cycles: Dict[str, CycleCard]    # by code, "G70" to "G76"
+    cycles: Dict[str, CycleCard]    # by code, e.g. "G70" to "G76"
+
+
+def available_controls(root: str = SPECS_ROOT) -> Tuple[str, ...]:
+    """Installed control spec directories that carry a dialect.toml."""
+    if not os.path.isdir(root):
+        return ()
+    return tuple(
+        name for name in sorted(os.listdir(root))
+        if os.path.isfile(os.path.join(root, name, "dialect.toml"))
+    )
+
+
+def control_dir(control: str = DEFAULT_CONTROL, root: str = SPECS_ROOT) -> str:
+    """Resolve one control id under specs/, rejecting unknown or unsafe names."""
+    name = (control or DEFAULT_CONTROL).strip()
+    if "/" in name or "\\" in name or name in ("", ".", ".."):
+        raise SpecError(f"machine.control: invalid control name {control!r}")
+    folder = os.path.join(root, name)
+    if not os.path.isfile(os.path.join(folder, "dialect.toml")):
+        known = ", ".join(available_controls(root)) or "none"
+        raise SpecError(f"machine.control: unknown control {name!r} (available: {known})")
+    return folder
+
+
+def control_of(cfg) -> str:
+    """The configured control id from machine.control, or DEFAULT_CONTROL."""
+    data = getattr(cfg, "data", cfg) or {}
+    machine = data.get("machine") if isinstance(data, dict) else None
+    value = machine.get("control") if isinstance(machine, dict) else None
+    text = str(value).strip() if value is not None else ""
+    return text or DEFAULT_CONTROL
 
 
 @lru_cache(maxsize=None)
-def load_specs(folder: str = SPEC_DIR) -> Specs:
-    """Every spec file of one control, read once."""
+def _load_specs_folder(folder: str) -> Specs:
     dialect = load_dialect(os.path.join(folder, "dialect.toml"))
     cycles = {}
     cycle_dir = os.path.join(folder, "cycles")
-    for name in sorted(os.listdir(cycle_dir)):
-        if name.endswith(".toml"):
-            card = load_card(os.path.join(cycle_dir, name))
-            cycles[card.code] = card
+    if os.path.isdir(cycle_dir):
+        for name in sorted(os.listdir(cycle_dir)):
+            if name.endswith(".toml"):
+                card = load_card(os.path.join(cycle_dir, name))
+                cycles[card.code] = card
     return Specs(dialect, cycles)
+
+
+def load_specs(folder: Optional[str] = None, *, control: Optional[str] = None) -> Specs:
+    """Every spec file of one control, read once."""
+    if folder is not None and control is not None:
+        raise TypeError("Pass either folder or control, not both.")
+    target = (os.path.abspath(folder) if folder is not None
+              else control_dir(control or DEFAULT_CONTROL))
+    return _load_specs_folder(target)

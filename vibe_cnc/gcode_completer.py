@@ -23,10 +23,10 @@ def _prefix(text):
     return match.group().upper() if match else ""
 
 
-def _dialect_tables():
+def _dialect_tables(specs=None):
     """(G-codes, M-codes) with a short text each. An M-code whose meaning the
     machine builder decides says so."""
-    dialect = load_specs().dialect
+    dialect = (specs if specs is not None else load_specs()).dialect
     m_codes = {code: text + (" — machine-specific, see the machine's manual"
                              if code in dialect.machine_specific else "")
                for code, text in dialect.m_codes.items()}
@@ -66,12 +66,6 @@ class GCodeCompleterModel(QAbstractListModel):
 
 class GCodeCompleter(QCompleter):
     """Intelligent G-Code Autocompleter with Context-Awareness"""
-    
-    # G- and M-codes from specs/fanuc_0i_tf/dialect.toml, G-code system A. The
-    # table that stood here described another system: G90/G91 as absolute and
-    # incremental, G94/G95 as feed modes -- on system A G90 and G94 are
-    # cycles and G91 does not exist.
-    GCODES, MCODES = _dialect_tables()
 
     AXES = {
         "X": "X axis (diameter)",
@@ -95,10 +89,12 @@ class GCodeCompleter(QCompleter):
         "N": "Sequence number",
     }
     
-    def __init__(self, tool_model=None, macro_model=None, parent=None):
+    def __init__(self, tool_model=None, macro_model=None, parent=None, *, specs=None):
         self.custom_model = GCodeCompleterModel()
         super().__init__(self.custom_model, parent)
         
+        self.specs = specs if specs is not None else load_specs()
+        self.GCODES, self.MCODES = _dialect_tables(self.specs)
         self.tool_model = tool_model
         self.macro_model = macro_model
         
@@ -139,17 +135,20 @@ class GCodeCompleter(QCompleter):
         
         last_word = _prefix(text_before_cursor)
         if not last_word:
-            # At the beginning: Show G-codes and N
-            suggestions = ["N", "G00", "G01", "G71", "T", "M03", "M98"]
-            descriptions = [
-                "Block number",
-                self.GCODES["G00"],
-                self.GCODES["G01"],
-                self.GCODES["G71"],
-                "Tool",
-                self.MCODES["M03"],
-                self.MCODES["M98"]
+            # At the beginning: show common start tokens that exist in this dialect.
+            starters = [
+                ("N", "Block number"),
+                ("G00", self.GCODES.get("G00")),
+                ("G01", self.GCODES.get("G01")),
+                ("G71", self.GCODES.get("G71")),
+                ("T", "Tool"),
+                ("M03", self.MCODES.get("M03")),
+                ("M98", self.MCODES.get("M98")),
             ]
+            for code, desc in starters:
+                if desc:
+                    suggestions.append(code)
+                    descriptions.append(desc)
             return suggestions, descriptions
 
         # 1. G-Code Completion
@@ -206,15 +205,17 @@ class GCodeCompleter(QCompleter):
         
         # Fallback for an unknown word
         if not suggestions:
-            # Show top most frequent G-codes and M-codes
+            # Show top most frequent G-codes and M-codes present in this dialect.
             common = ["G00", "G01", "G71", "G54", "G40", "G50", "G96", "M03", "M05", "M19", "M30"]
             for code in common:
-                if code.startswith("G"):
+                desc = self.GCODES.get(code) if code.startswith("G") else self.MCODES.get(code)
+                if desc:
                     suggestions.append(code)
-                    descriptions.append(self.GCODES.get(code, ""))
-                elif code.startswith("M"):
+                    descriptions.append(desc)
+            if not suggestions:
+                for code, desc in list(self.GCODES.items())[:5] + list(self.MCODES.items())[:5]:
                     suggestions.append(code)
-                    descriptions.append(self.MCODES.get(code, ""))
+                    descriptions.append(desc)
         
         return suggestions, descriptions
     
@@ -300,9 +301,9 @@ class CompleterEventFilter(QObject):
             print(f"[Autocomplete] Error: {e}")
 
 
-def install_completer(editor, tool_model=None, macro_model=None):
+def install_completer(editor, tool_model=None, macro_model=None, *, specs=None):
     """Install autocomplete on a GCodeEditor"""
-    completer = GCodeCompleter(tool_model, macro_model, editor)
+    completer = GCodeCompleter(tool_model, macro_model, editor, specs=specs)
     
     # IMPORTANT: Connect completer to widget
     completer.setWidget(editor)

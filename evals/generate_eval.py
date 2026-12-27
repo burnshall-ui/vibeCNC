@@ -37,7 +37,7 @@ if ROOT not in sys.path:            # run as a file rather than with -m
 from vibe_cnc.diagnostics import is_lint_clean
 from vibe_cnc.lint_engine import LintEngine
 from vibe_cnc.spec_context import cards_for_request, reference
-from vibe_cnc.specs import load_specs
+from vibe_cnc.specs import control_of, load_specs
 from vibe_cnc.verifier import (
     CLEAN, FAILED, MAX_CORRECTIONS, NO_CODE, OUT_OF_ROUNDS, REPEATED, generation_request, verify,
 )
@@ -230,7 +230,7 @@ def main(argv=None) -> int:
             parser.error(f"ai.mode '{backend_of(ai)}' is not known; use --mode")
         ai.setdefault(SECTION_OF[backend_of(ai)], {})["model"] = args.model
     mode, model = model_of(settings)
-    specs = None if args.no_cards else load_specs()
+    specs = None if args.no_cards else load_specs(control=control_of(settings))
 
     if not args.run:
         print(f"{len(tasks)} task(s), {'without' if specs is None else 'with'} cycle cards:")

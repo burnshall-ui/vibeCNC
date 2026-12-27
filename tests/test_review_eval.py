@@ -240,6 +240,7 @@ class GroundTruthTests(unittest.TestCase):
         # The cards of the cycles the program runs, after the tools and before the code.
         self.assertEqual(ev.case_cards(case, specs), ["G71", "G70"])
         self.assertIn("Control: FANUC 0i-TF (Plus)", prompt)
+        self.assertIn(f"Machine: {specs.dialect.name}\n", prompt)
         self.assertLess(prompt.index("Tools(JSON):"), prompt.index("G71 -- "))
         self.assertLess(prompt.index("G70 -- "), prompt.index("Code:\n```"))
         self.assertEqual(ev.case_cards(case, None), [])

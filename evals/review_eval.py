@@ -43,7 +43,7 @@ if ROOT not in sys.path:            # run as a file rather than with -m
 
 from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, read_policies
 from vibe_cnc.spec_context import cards_for_program
-from vibe_cnc.specs import load_specs
+from vibe_cnc.specs import control_of, load_specs
 from vibe_cnc.lint_engine import LintEngine
 from vibe_cnc.tool_data import load_tools_json
 
@@ -717,7 +717,7 @@ def main(argv=None) -> int:
 
     policies = read_policies(os.path.join(ROOT, "policies.md"))
     tools_json = load_tools_json()
-    specs = None if args.no_cards else load_specs()
+    specs = None if args.no_cards else load_specs(control=control_of(settings))
     prompts = [case_prompt(c, policies, tools_json, specs) for c in cases]
 
     if not args.run:

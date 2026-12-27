@@ -5,7 +5,7 @@ from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, word
 from .ir import Move, ProgramAnalysis
 from .lint_cycles import card_findings, groove_step_findings
 from .lint_machine import clearance_findings, compensation_findings, spindle_findings
-from .specs import load_specs
+from .specs import control_of, load_specs
 
 
 def is_snippet(code: str) -> bool:
@@ -53,7 +53,7 @@ class LintEngine:
     # block up top still has a header, it just starts further down.
     HEADER_LINES = 5
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, specs=None):
         p = cfg.data.get("policies", {})
         self.required = p.get("require_header_codes", ["G18","G40","G80","G97"])
         self.req_units = p.get("require_units", "G21")
@@ -67,7 +67,8 @@ class LintEngine:
         self.chuck_diameter = machine.get("chuck_diameter")
         # What the cycles take, from specs/. A broken card raises here and
         # names its file and key: linting with half the rules would look clean.
-        self.cards = load_specs().cycles
+        self.specs = specs if specs is not None else load_specs(control=control_of(cfg))
+        self.cards = self.specs.cycles
 
     def run_all(self, code: str, snippet: bool = False, *, parsed=None) -> List[Diagnostic]:
         """Every finding, in program order.
