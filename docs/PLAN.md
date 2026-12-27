@@ -54,6 +54,7 @@ vibe_cnc/
 ├── playback.py             playback controller, timing, timeline and tool lookup (GUI-free)
 ├── ui_styles.py            Qt stylesheet and scaling for the main window
 ├── ai_worker.py            Qt worker for AI requests and queued result delivery
+├── assist_format.py        chat messages, diagnostics and verifier output (GUI-free)
 └── ... everything that exists stays
 specs/fanuc_0i_tf/
 ├── dialect.toml       (B)  system A; G and M codes with a short text (feeds autocomplete)

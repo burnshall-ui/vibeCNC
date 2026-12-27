@@ -1,5 +1,6 @@
 # vibe_cnc.py — Main program (UI + Wiring) — Vibe CNC
-import html, os, sys, re
+import os
+import sys
 from datetime import datetime
 
 from PyQt6.QtCore import Qt, QSize, QTimer, QSettings, QThreadPool
@@ -19,7 +20,8 @@ from vibe_cnc.diagnostics import blocking, errors, summary
 from vibe_cnc.lint_engine import LintEngine
 from vibe_cnc.specs import control_of, load_specs
 from vibe_cnc import ui_styles, verifier
-from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, cut_note, read_policies
+from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, read_policies
+from vibe_cnc.assist_format import AssistFormatter
 from vibe_cnc.ai_client import AIClient, backend_of
 from vibe_cnc.ai_worker import AIWorker
 from vibe_cnc.camotics_bridge import CamoticsBridge
@@ -29,7 +31,6 @@ from vibe_cnc.fold_panel import FoldPanel
 from vibe_cnc.dro_panel import DroPanel
 from vibe_cnc.timeline import Timeline
 from vibe_cnc.playback import PlaybackController, PlaybackFrame
-
 from vibe_cnc.dialogs import FindReplaceDialog, MacroEditorDialog, ToolEditorDialog, SettingsDialog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,6 +60,7 @@ class Main(QMainWindow):
         cfg_path = os.path.join(HERE, "config.yaml")
         self.cfg = SettingsManager(cfg_path)
         self.cfg_colors = self.cfg.colors()
+        self.assist_format = AssistFormatter(self.cfg_colors)
         self.specs = load_specs(control=control_of(self.cfg))
         self.ai = AIClient(self.cfg)
         self.linter = LintEngine(self.cfg, specs=self.specs)
@@ -441,24 +443,20 @@ class Main(QMainWindow):
         dialog.exec()
 
     def _append_user_message(self, text: str):
-        """Shows user message in chat (with separator and blue style)"""
         self._show_assist()
-        self.chat.append("<hr style='border:1px solid #444; margin:8px 0;'>")
-        self.chat.append(f"<div style='background:#1A2530; padding:8px; border-left:3px solid {self.cfg_colors['CYAN']}; margin:4px 0;'>"
-                        f"<span style='color:{self.cfg_colors['CYAN']}; font-weight:bold;'>👤 You:</span> {text}</div>")
+        for paragraph in self.assist_format.user_html(text):
+            self.chat.append(paragraph)
 
     def _append_assistant_message(self, role: str, text: str, is_error: bool = False):
-        """Shows assistant message in chat (with green/yellow style)"""
         self._show_assist()
-        color = self.cfg_colors['FANUC_YELLOW'] if is_error else self.cfg_colors['CRT_GREEN']
-        icon = "⚠️" if is_error else "🤖"
-        self.chat.append(f"<div style='background:#1A1A1A; padding:8px; border-left:3px solid {color}; margin:4px 0;'>"
-                        f"<span style='color:{color}; font-weight:bold;'>{icon} {role}:</span><br>{text}</div>")
+        self.chat.append(self.assist_format.assistant_html(role, text, is_error))
 
     def _append_system_message(self, text: str):
-        """Shows system message in chat (CNC/Simulation, neutral gray)"""
-        self.chat.append(f"<div style='background:#0A0A0A; padding:6px; border-left:2px solid #555; margin:2px 0;'>"
-                        f"<span style='color:#888; font-size:0.9em;'>CNC:</span> <span style='color:#AAA;'>{text}</span></div>")
+        self.chat.append(self.assist_format.system_html(text))
+
+    def _append_findings(self, findings):
+        self._append_assistant_message("Lint", self.assist_format.findings_html(findings),
+                                       is_error=bool(findings))
 
     def _handle_analyze_response(self, ok: bool, resp: str, role: str):
         if ok:
@@ -485,79 +483,11 @@ class Main(QMainWindow):
             return
 
         shown = outcome.best or outcome.draft
-        self._append_assistant_message(who, self._answer_html(shown.answer))
-        self._append_assistant_message("Lint", self._verdict_html(outcome),
+        self._append_assistant_message(who, self.assist_format.answer_html(shown.answer))
+        self._append_assistant_message("Lint", self.assist_format.verdict_html(outcome),
                                        is_error=not outcome.lint_clean)
         self.status.showMessage(f"{'✅' if outcome.lint_clean else '⚠️'} Code generated — "
-                                f"{self._verdict(outcome)}", 8000)
-
-    @staticmethod
-    def _verdict(outcome) -> str:
-        if outcome.best is None:
-            blocks = outcome.draft.blocks
-            return ("not checked: the answer has no code block" if blocks == 0 else
-                    f"not checked: the answer has {blocks} code blocks, not one")
-        if outcome.lint_clean and outcome.snippet:
-            return ("Lint clean as a piece of a program – header, spindle start, retract "
-                    "and program end not checked")
-        if outcome.lint_clean:
-            return "Lint clean – no known faults"
-        left = len(blocking(outcome.best.findings))
-        return "1 finding remains" if left == 1 else f"{left} findings remain"
-
-    def _verdict_html(self, outcome) -> str:
-        """Status line, what the loop did, the findings left, the diff from the draft."""
-        parts = [f"<b>{html.escape(self._verdict(outcome))}</b>"]
-        done = []
-        if outcome.corrections:
-            done.append(f"{outcome.corrections} correction(s) asked for")
-        if outcome.rejections:
-            done.append(f"{outcome.rejections} rejected for dropping a cycle, tool or M-code "
-                        "of the draft")
-        if outcome.stop == verifier.REPEATED:
-            done.append("stopped: a correction came back with the findings of an earlier one")
-        elif outcome.stop == verifier.OUT_OF_ROUNDS:
-            done.append(f"stopped after {verifier.MAX_CORRECTIONS} corrections")
-        elif outcome.stop == verifier.NO_CODE and outcome.best is not None:
-            done.append("stopped: a correction had no single code block")
-        elif outcome.stop == verifier.FAILED:
-            done.append(f"stopped: {outcome.error}")    # the client's messages are HTML already
-        if done:
-            parts.append("; ".join(done))
-        if outcome.best is not None and outcome.best.findings:
-            parts.append(self._findings_html(outcome.best.findings))
-        diff = verifier.change(outcome)
-        if diff:
-            parts.append("<b>Changed from the draft:</b>" + self._diff_html(diff))
-        parts.append("Not in the editor: read it, then put it there yourself.")
-        return "<br>".join(parts)
-
-    def _code_html(self, code: str) -> str:
-        return (f"<pre style='color:{self.cfg_colors['CRT_GREEN']}; background:#0A0A0A; "
-                f"padding:4px;'>{html.escape(code)}</pre>")
-
-    def _diff_html(self, diff: str) -> str:
-        colours = {"+": self.cfg_colors['CRT_GREEN'], "-": "#FF5555", "@": self.cfg_colors['CYAN']}
-        rows = []
-        for line in diff.splitlines():
-            colour = None if line.startswith(("+++", "---")) else colours.get(line[:1])
-            text = html.escape(line)
-            rows.append(f"<span style='color:{colour}'>{text}</span>" if colour else text)
-        return "<pre style='background:#0A0A0A; padding:4px;'>" + "\n".join(rows) + "</pre>"
-
-    def _answer_html(self, answer: str) -> str:
-        """A model's answer for the chat: each code block as code, escaped; the
-        text between kept as HTML with its line breaks, as the chat has always
-        shown answers -- the client's own notes ("cut off at ...") are HTML."""
-        pieces = verifier.FENCE.split(answer)
-        out = []
-        for index, piece in enumerate(pieces):
-            if index % 2:
-                out.append(self._code_html(piece.strip("\n")))
-            elif piece.strip():
-                text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", piece.strip("\n"))
-                out.append(text.replace("\n", "<br>"))
-        return "".join(out)
+                                f"{self.assist_format.verdict(outcome)}", 8000)
 
     def _on_tools_changed(self):
         """Rebuild the toolpath even when only the active tool's geometry changed."""
@@ -957,16 +887,6 @@ class Main(QMainWindow):
             self.editor.clear_error_lines()
         return code, findings
 
-    def _findings_html(self, findings) -> str:
-        """The findings for the chat, each with its severity in its own colour."""
-        colours = {"ERROR": "#FF5555", "WARNING": self.cfg_colors['FANUC_YELLOW'],
-                   "INFO": self.cfg_colors['CYAN']}
-        rows = [f"<span style='color:{colours.get(f.severity, self.cfg_colors['CRT_GREEN'])}'>"
-                f"• Line {f.line}: {f.severity}</span> — {html.escape(f.message)}"
-                + (f" <i>Fix: {html.escape(f.hint)}</i>" if f.hint else "")
-                for f in findings]
-        return f"<b>{len(findings)} finding(s):</b><br>" + "<br>".join(rows)
-
     def quick_sim(self):
         """F5: Quick Sim with CAMotics (Hot-Reload)"""
         code, findings = self._lint_editor()
@@ -1026,10 +946,9 @@ class Main(QMainWindow):
         _, findings = self._lint_editor()
         if findings:
             self.status.showMessage(f"⚠️ Lint: {summary(findings)}", 5000)
-            self._append_assistant_message("Lint", self._findings_html(findings), is_error=True)
         else:
             self.status.showMessage("✅ Lint: OK", 3000)
-            self._append_assistant_message("Lint", "✅ No issues found")
+        self._append_findings(findings)
 
     # --- Lint & AI ---
     def action_analyze(self):
@@ -1040,10 +959,7 @@ class Main(QMainWindow):
         # showed it as if it had been sent. It stays where it is, for AI
         # GENERATE.
         code, findings = self._lint_editor()
-        if findings:
-            self._append_assistant_message("Lint", self._findings_html(findings), is_error=True)
-        else:
-            self._append_assistant_message("Lint", "✅ No issues found")
+        self._append_findings(findings)
 
         if self.cfg.data['ai'].get('offline', False):
             self._append_assistant_message("VibeCNC", "Offline mode active — no AI queries.", is_error=True)
@@ -1060,7 +976,7 @@ class Main(QMainWindow):
             shown = code_for_review(code)
             snippet, total = shown.code, shown.total
             if shown.cut:
-                self._append_assistant_message("VibeCNC", html.escape(cut_note(shown)),
+                self._append_assistant_message("VibeCNC", self.assist_format.cut_note_html(shown),
                                                is_error=True)
         # The same function builds the prompt for evals/review_eval.py, so
         # what the eval measures is what this button sends.
@@ -1083,8 +999,7 @@ class Main(QMainWindow):
         self.input.clear()
 
         if self.cfg.data['ai'].get('offline', False):
-            offline_msg = "Offline — Gen‑Stub: G00/G01 block suggested.<br><pre style='color:#6CFF6C;'>G00 X36. Z2.\nG01 Z0. F0.25\nG01 X-5.\nG00 X200.\n</pre>"
-            self._append_assistant_message("VibeCNC", offline_msg, is_error=True)
+            self._append_assistant_message("VibeCNC", self.assist_format.OFFLINE_GENERATION, is_error=True)
             self.status.showMessage("⚠️ Offline Mode", 3000)
             return
 

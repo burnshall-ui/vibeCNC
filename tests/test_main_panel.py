@@ -517,6 +517,16 @@ class AssistBoxKeyTests(PanelCase):
         self.assertNotIn("**", shown)
         self.assertEqual(len(sent), 1)
 
+    def test_chat_displays_literal_code_and_restores_the_input_after_generation(self):
+        code = self.G76_RIGHT + "\n(<b> & **literal**)"
+        win, _sent = self.generate((True, f"```gcode\n{code}\n```"))
+
+        self.assertTrue(self.wait_for_chat(win, self.PIECE_CLEAN))
+        self.assertIn("(<b> & **literal**)", win.chat.toPlainText())
+        self.assertTrue(win.input.isEnabled())
+        self.assertTrue(win.btnGen.isEnabled())
+        self.assertEqual(win.editor.toPlainText(), PROGRAM)
+
     def test_nothing_is_put_into_the_editor(self):
         win, _sent = self.generate((True, f"```\n{self.G76_RIGHT}\n```"))
 
