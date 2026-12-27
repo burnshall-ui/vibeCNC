@@ -133,7 +133,7 @@ class FanucRules:
         #    through clean.
         if (not snippet and analysis is not None and analysis.program_end is None
                 and (analysis.limit is None or is_snippet_from_blocks(lines))):
-            finds.append(Diagnostic(len(lines), ERROR, "PROGRAM_END",
+            finds.append(Diagnostic(max(len(lines), 1), ERROR, "PROGRAM_END",
                                     "No program end: M30 (or M02) is missing.",
                                     hint="End the program with M30, after the retract."))
 

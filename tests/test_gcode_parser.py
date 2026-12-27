@@ -19,7 +19,9 @@ class SimulationLimitTests(unittest.TestCase):
         tools = {1: {"type": "drill", "d_mm": 8}}
         parser = GCodeParser(chuck_z=-100, tools=tools)
         prefix = "(STOCK D40 L50)\nT0101 G97 S800 M03\nG00 X0 Z2\nG01 Z-10 F0.1"
-        for word in ("G020", "G017", "G019", "G065P9010", "M098P1000"):
+        for word in ("G020", "G017", "G019", "G065P9010", "M098P1000",
+                     "G066P9010", "G066.1P9010", "G050X100.Z50.",
+                     "G010L2P1", "G052Z-80", "G054.1P1", "G012.1", "M078P1000"):
             with self.subTest(word=word):
                 code = prefix + f"\nN10{word}T0512F123S456X10Z-127\nG21 G18 G01 Z-200\nM30\n"
                 a = parser.analyze(code)
@@ -34,7 +36,7 @@ class SimulationLimitTests(unittest.TestCase):
                 stock = StockPlayback(a.toolpath, tools).at()
                 self.assertEqual(stock.at(-5), (8, 40))
                 self.assertEqual(stock.at(-20), (0, 40))
-        self.assertIsNone(parser.analyze("G21 G18 G00 X42").limit)
+        self.assertIsNone(parser.analyze("G21 G18 G50 S2500\nG00 X42").limit)
 
     def test_unsupported_words_in_comments_or_after_end_are_not_executed(self):
         a = GCodeParser(tools={}).analyze("(G20 M98) G00 X5 ; G17\nM30\nG65 P123")
@@ -42,14 +44,36 @@ class SimulationLimitTests(unittest.TestCase):
         self.assertEqual(a.program_end["line"], 2)
 
     def test_unsupported_contour_stops_before_cycle_without_partial_passes(self):
-        for word in ("G20", "G17", "G19", "M98 P123", "G65 P9000"):
-            code = ("G00 X40 Z2\nG71 U1\nG71 P10 Q20 T0512\nN10 G00 X30\n"
+        for word in ("G20", "G17", "G19", "M98 P123", "G65 P9000", "G66 P9000", "G50 X10"):
+            code = ("G00 X40 Z2\nG71 U1\nG71 P10 Q20 T0512\nN10 X30\n"
                     f"{word}\nN20 G01 Z-20\nM30")
             a = GCodeParser(tools={}).analyze(code)
             self.assertEqual((a.limit.line, a.limit.stop_before), (5, 3))
             self.assertEqual([m.line for m in a.toolpath.moves], [1])
             self.assertEqual(a.toolpath.tool_changes, ())
+            self.assertEqual(a.warnings, ())
             self.assertEqual(set(a.modal), {1, 2})
+
+    def test_tool_change_on_cycle_line_updates_tool_before_cycle_moves(self):
+        tools = {
+            1: {"insert_radius_mm": 0.4, "nose_direction": 2},
+            2: {"insert_radius_mm": 0.8, "nose_direction": 3},
+        }
+        parser = GCodeParser(chuck_z=-100, tools=tools)
+        code = ("T0101\nG00 X40 Z-10\nG75 R1.0\n"
+                "T0202 G75 X20 Z-10 P2000 F0.05\n")
+        a = parser.analyze(code)
+        self.assertEqual([(tc.line, tc.tool, tc.at) for tc in a.toolpath.tool_changes],
+                         [(1, 1, (0.0, 0.0)), (4, 2, (40.0, -10.0))])
+        self.assertEqual((parser.tnr, parser.nose_direction), (0.8, 3))
+
+    def test_negative_g76_allowance_never_cuts_deeper_than_thread_height(self):
+        parser = GCodeParser(chuck_z=-100, tools={})
+        a = parser.analyze("G00 X24. Z5.\nG76 P010060 Q100 R-0.5\nG76 X17. Z-20. P1500 Q500 F2.\n")
+        self.assertEqual(parser.thread_allowance, 0.0)
+        cut_xs = [p[0] for m in a.toolpath.moves if m.purpose == "thread" for p in (m.start, m.end)]
+        self.assertTrue(cut_xs)
+        self.assertGreaterEqual(min(cut_xs), 17.0 - 1e-9)
 
 
 class FanucStateTests(unittest.TestCase):

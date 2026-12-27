@@ -197,12 +197,22 @@ class DeleteGuardTests(unittest.TestCase):
         self.assertFalse(outcome.lint_clean)
 
     def test_deleting_an_unsupported_mode_cannot_turn_a_draft_clean(self):
-        for word in ("G20", "G17", "G19", "G65", "M98 P1000"):
-            model = Model(answer(word + "\nG00 X1"), answer("G00 X1"))
-            outcome = verify(model, "Move", None, linter(), snippet=True, corrections=1)
-            self.assertFalse(outcome.lint_clean)
-            self.assertEqual(outcome.attempts[1].dropped, (word,))
-            self.assertIs(outcome.best, outcome.draft)
+        cases = (
+            ("G20", "G20"), ("G17", "G17"), ("G19", "G19"),
+            ("G65", "G65"), ("M98 P1000", "M98 P1000"),
+            ("G66 P9010", "G66"), ("G66.1 P9010", "G66.1"),
+            ("G50 X100 Z50", "G50"), ("G10 L2 P1", "G10"),
+            ("G52 Z-80", "G52"), ("G54.1 P1", "G54.1"),
+            ("G12.1", "G12.1"), ("M78 P1000", "M78"),
+        )
+        for line, expected in cases:
+            with self.subTest(line=line):
+                model = Model(answer(line + "\nG00 X1"), answer("G00 X1"))
+                outcome = verify(model, "Move", None, linter(), snippet=True, corrections=1)
+                self.assertFalse(outcome.lint_clean)
+                self.assertEqual(outcome.attempts[1].dropped, (expected,))
+                self.assertIs(outcome.best, outcome.draft)
+        self.assertEqual(dropped("G50 S2500\nG00 X1", "G00 X1", True), ())
 
     def test_tool_offset_and_macro_call_counts_survive_a_correction(self):
         draft = "T0512\nN10M098P01000\nM98 P1000\nG65 P9010"

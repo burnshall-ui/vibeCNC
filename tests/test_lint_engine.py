@@ -47,7 +47,10 @@ class IncompleteAnalysisTests(unittest.TestCase):
         engine = LintEngine(cfg)
         prefix = "G18 G21 G40 G80 G97 G54\nG99 S800 M03\nG00 X40 Z2\n"
         for word in ("G20 G01 Z-5 F0.1", "G17 G02 X44 Z2 I1 K0", "G19 G02 X44 Z2 I1 K0",
-                     "G65 P9010 T0512 F123 S456", "M98 P1000"):
+                     "G65 P9010 T0512 F123 S456", "M98 P1000",
+                     "G66 P9010 T0512 F123 S456 X20 Z-10", "G66.1 P9010",
+                     "G50 X100 Z50", "G10 L2 P1 Z-90", "G52 Z-80",
+                     "G54.1 P1", "G12.1", "M78 P1000"):
             for snippet in (False, True):
                 with self.subTest(word=word, snippet=snippet):
                     code = prefix + word + "\nG00 X200 Z200\n(M62)\nM30"
@@ -343,7 +346,7 @@ class SpindleTests(unittest.TestCase):
         self.assertEqual(self.found(code), [])
 
     def test_a_dwell_and_g50_are_no_cuts(self):
-        code = "G50 X200. Z100.\nG01 F0.2\nG04 X1.\nG00 X52. Z2.\nM30"
+        code = "G50 S2500\nG01 F0.2\nG04 X1.\nG00 X52. Z2.\nG50 X200. Z100.\nM30"
 
         self.assertEqual(self.found(code), [])
 
@@ -1409,6 +1412,8 @@ class ProgramEndTests(unittest.TestCase):
         findings = rules(engine.run_all("G00 X40. Z5.\nG01 Z-20. F0.2\nG00 X60."), "PROGRAM_END")
 
         self.assertEqual([(f.line, f.severity) for f in findings], [(3, "ERROR")])
+        empty = rules(engine.run_all(""), "PROGRAM_END")
+        self.assertEqual([(f.line, f.severity) for f in empty], [(1, "ERROR")])
 
     def test_a_piece_of_a_program_need_not_end(self):
         engine = LintEngine(make_cfg())

@@ -260,13 +260,23 @@ class GCodeParser:
         if line.text("P") is not None and line.text("Q") is not None:
             for g in line.g_codes:
                 if g in CONTOUR_CODES:
-                    rows = self._contours.resolve(g, line, self._warn)
+                    contour_warnings = []
+                    rows = self._contours.resolve(
+                        g, line, lambda *args: contour_warnings.append(args))
                     # A partial contour would turn a missing segment into an invented cut.
                     for row in rows or ():
                         limit = simulation_limit(self.blocks[row - 1], line_num)
                         if limit is not None:
                             return limit
+                    for args in contour_warnings:
+                        self._warn(*args)
                     break
+
+        if self.state.apply_auxiliary(line, self.tool_format):
+            self._tool_changes.append(ToolChange(line_num, self.tool, (self.x, self.z)))
+            tool_info = self.tool_items.get(self.tool, {})
+            self.tnr = insert_radius(tool_info)
+            self.nose_direction = nose_direction_of(tool_info)
 
         # Process G words in source order so a contour reader inherits the
         # motion mode in force at the call.
@@ -281,12 +291,6 @@ class GCodeParser:
             else:
                 for kind, a, b in self._calls.moves(line, g, (self.x, self.z), self._warn):
                     self._record_move(kind, a, b, line_num)
-
-        if self.state.apply_auxiliary(line, self.tool_format):
-            self._tool_changes.append(ToolChange(line_num, self.tool, (self.x, self.z)))
-            tool_info = self.tool_items.get(self.tool, {})
-            self.tnr = insert_radius(tool_info)
-            self.nose_direction = nose_direction_of(tool_info)
 
         if not NON_MOTION_CODES.isdisjoint(line.g_codes):
             return

@@ -9,7 +9,7 @@ from .gcode_text import COMMENT_SPANS
 
 # The preview can omit a standalone speed limit. Mixed blocks need a real
 # translation, as G50 can also change the coordinate system.
-_LIMIT = re.compile(r"\s*(?:N\d+\s*)?(G0*50\s*S\d+)\s*", re.IGNORECASE)
+_LIMIT = re.compile(r"\s*(?:N\d+\s*)?(G0*50\s*S\d+(?:\.0*)?)\s*", re.IGNORECASE)
 _CSS = re.compile(r"(?<![A-Z])G0*96(?![\d.])", re.IGNORECASE)
 
 

@@ -40,7 +40,7 @@ class CamoticsBridge:
 
     def quick_sim(self, code_text: str) -> Tuple[bool, str]:
         """Launch the prepared preview after the operator has approved any changes."""
-        exe = self.cfg['paths'].get('camotics_exe', 'camotics.exe')
+        exe = (self.cfg.get('paths') or {}).get('camotics_exe', 'camotics.exe')
 
         # Validate executable
         valid, exe_path = self._validate_exe_path(exe)
@@ -96,7 +96,7 @@ class CamoticsBridge:
             return (False, f"Unexpected error: {type(e).__name__}: {str(e)}")
 
     def save_and_copy_to_vm(self, code_text: str, filename: str = "live_test.nc") -> Tuple[bool, str]:
-        share = self.cfg['paths'].get('sim_share', '')
+        share = (self.cfg.get('paths') or {}).get('sim_share', '')
         if not share:
             return (False, "No VM share configured. Please set paths.sim_share in config.yaml")
         

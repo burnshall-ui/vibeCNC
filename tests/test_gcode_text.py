@@ -7,7 +7,8 @@ class CamoticsPreviewTests(unittest.TestCase):
     def test_preview_handles_compact_and_padded_words_and_preserves_comments(self):
         from vibe_cnc.controls import load_control
         prepare = load_control().profile.prepare_camotics
-        for line in ("N10G50S2500", "N10 G050 S2500", "N10g50s2500"):
+        for line in ("N10G50S2500", "N10 G050 S2500", "N10g50s2500",
+                     "N10 G50 S2500.", "N10G50S2500.0"):
             self.assertEqual(prepare(line).text.strip(), "N10")
         self.assertEqual(prepare("N10G050(note)S2500\r\nN20g096S150 (G96) ; G50 S2\r\n").text,
                          "N10(note)\r\nN20G97S150 (G96) ; G50 S2\r\n")
@@ -43,6 +44,21 @@ class CamoticsPreviewTests(unittest.TestCase):
         for line in ("G50 X2", "G50 S2500 M03", "G50 S12.5", "G50 G96 S200"):
             with self.assertRaisesRegex(ValueError, "Line 2"):
                 load_control().profile.prepare_camotics("G18\n" + line)
+
+    def test_bridge_handles_missing_paths_section_without_crashing(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from vibe_cnc.camotics_bridge import CamoticsBridge
+
+        for data in ({}, {"paths": None}):
+            bridge = CamoticsBridge(SimpleNamespace(data=data))
+            with patch("vibe_cnc.camotics_bridge.shutil.which", return_value=None):
+                ok, msg = bridge.quick_sim("G00 X10\n")
+            self.assertFalse(ok)
+            self.assertIn("camotics.exe", msg)
+            ok, msg = bridge.save_and_copy_to_vm("G00 X10\n")
+            self.assertFalse(ok)
+            self.assertIn("sim_share", msg)
 
 
 class SyntaxTests(unittest.TestCase):

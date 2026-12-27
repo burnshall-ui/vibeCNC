@@ -106,8 +106,8 @@ def rejection_request(gone: Iterable[str], findings: Iterable[Diagnostic]) -> st
     """Why a correction was not taken, and what is still to be corrected:
     the findings of the last attempt that was."""
     text = (f"This correction is not taken: it no longer has {', '.join(gone)}, which your first "
-            "draft had. A correction must keep every cycle and every tool of the draft, including offsets and macro calls. Write the "
-            "whole code again with them")
+            "draft had. A correction must keep every cycle, tool, offset, call and unsupported "
+            "operation of the draft. Write the whole code again with them")
     listed = _listed(findings)
     text += (", and correct only these findings:\n" + listed + "\n\n") if listed else ".\n\n"
     return text + _SAME_FORMAT

@@ -86,10 +86,10 @@ class CycleCalls:
             self.thread_runout = int(digits[2:4])
         minimum = self._mm(line, "Q")
         if minimum is not None:
-            self.thread_min_depth = minimum
+            self.thread_min_depth = max(minimum, 0.0)
         allowance = self._mm(line, "R")
         if allowance is not None:
-            self.thread_allowance = allowance
+            self.thread_allowance = max(allowance, 0.0)
 
     def _thread(self, line, start, warn):
         line_num = line.line
