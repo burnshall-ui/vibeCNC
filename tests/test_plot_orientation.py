@@ -90,6 +90,11 @@ class PlotOrientationTests(unittest.TestCase):
         self.assertEqual(len(drawn), 1)
         self.assertAlmostEqual(self._span(drawn[0]), 360.0, delta=0.5)
 
+    def test_full_circle_from_an_oblique_start_is_drawn_as_a_whole_turn(self):
+        widget = self.plotter("G00 X48. Z-17.\nG02 I-4. K-3.")
+        arc, = [p for p in widget.ax.patches if isinstance(p, patches.Arc)]
+        self.assertAlmostEqual(self._span(arc), 360., delta=0.5)
+
     def test_the_chuck_stands_to_the_left_rather_than_lying_below(self):
         widget = self.plotter("G00 X30. Z0.\nG01 X30. Z-40. F0.2",
                               chuck_z=-100.0, chuck_diameter=200.0)
@@ -187,6 +192,29 @@ class PlotViewTests(unittest.TestCase):
         # ... and the position the rapids run out to is not what sets the zoom.
         self.assertLess(xlim[1], 50.0)
         self.assertLess(ylim[1], 100.0)
+
+    def test_full_circle_fits_in_both_directions(self):
+        for direction in ("G02", "G03"):
+            with self.subTest(direction=direction):
+                widget = self.plotter(f"G00 X40. Z0.\n{direction} I0. K-20.", (800, 500))
+                self.assertLessEqual(widget.ax.get_xlim()[0], -40.)
+                self.assertGreaterEqual(widget.ax.get_ylim()[1], 80.)
+
+    def test_a_shift_without_a_size_change_reframes_the_work(self):
+        widget = self.plotter("G00 X40. Z0.\nG01 Z-100.", (800, 500))
+        widget.set_gcode("G00 X40. Z0.\nG01 Z100.")
+        self.assertGreaterEqual(widget.ax.get_xlim()[1], 100.)
+
+    def test_manual_zoom_survives_an_edit_until_fit_is_requested(self):
+        from types import SimpleNamespace
+        widget = self.plotter(self.PART)
+        widget._on_scroll(SimpleNamespace(inaxes=widget.ax, button="up", xdata=0., ydata=0.))
+        before = widget.ax.get_xlim()
+        widget.set_gcode("G00 X40. Z0.\nG01 Z200.")
+        for new, old in zip(widget.ax.get_xlim(), before):
+            self.assertAlmostEqual(new, old)
+        widget._fit_again()
+        self.assertGreaterEqual(widget.ax.get_xlim()[1], 200.)
 
     def test_a_small_edit_leaves_the_view_alone(self):
         widget = self.plotter(self.PART)

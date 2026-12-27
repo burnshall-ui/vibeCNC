@@ -137,6 +137,14 @@ class ProgramLevelTests(unittest.TestCase):
 class FullCircleCollisionTests(unittest.TestCase):
     """VC-20: a block that is never recorded is also never checked."""
 
+    def test_oblique_start_still_reaches_the_back_of_the_circle(self):
+        # Centre X40 Z-20, radius 5. The start is clear but Z-25 is behind the face.
+        for direction in ('G02', 'G03'):
+            with self.subTest(direction=direction):
+                parser = GCodeParser(chuck_z=-24., chuck_diameter=CHUCK_DIAMETER)
+                result = parser.analyze(f"G00 X48. Z-17.\n{direction} I-4. K-3.")
+                self.assertEqual([hit[2] for hit in result.collisions], [2])
+
     def test_full_circle_reaching_into_the_jaws_is_caught(self):
         # Circle centred at Ø50/Z-20 with r10 reaches Z-30, behind a face at Z-25.
         paths = paths_of(GCodeParser(chuck_z=-25.0, chuck_diameter=CHUCK_DIAMETER), 

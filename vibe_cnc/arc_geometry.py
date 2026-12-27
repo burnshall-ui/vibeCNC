@@ -19,6 +19,12 @@ def _arc(arc) -> tuple:
     return arc.start, arc.end, arc.centre, arc.radius, arc.clockwise
 
 
+def is_full_circle(arc) -> bool:
+    x1, z1 = arc.start
+    x2, z2 = arc.end
+    return abs(x1 - x2) < 1e-9 and abs(z1 - z2) < 1e-9
+
+
 def arc_thetas(arc) -> tuple:
     """Returns (theta1, theta2) for matplotlib from one parsed G02/G03 arc.
 
@@ -40,7 +46,7 @@ def arc_thetas(arc) -> tuple:
     angle1 = math.degrees(math.atan2(z1 - cz, x1 / 2.0 - cr))
     angle2 = math.degrees(math.atan2(z2 - cz, x2 / 2.0 - cr))
 
-    if abs(x1 - x2) < 1e-9 and abs(z1 - z2) < 1e-9:
+    if is_full_circle(arc):
         # Full circle: I/K with no X/Z, so the endpoints and therefore the
         # angles coincide. Leaving it at angle1 twice makes matplotlib draw
         # nothing at all, so hand back a whole turn. Direction does not matter
@@ -67,6 +73,10 @@ def arc_sweep(arc) -> float:
     written differently but land on the same angle, adds a further full turn.
     A plain (theta2 - theta1) % 360 gets the full circle wrong -- it yields 0.
     """
+    # For an oblique start, (angle + 360) - 360 can round just above
+    # angle, collapsing a whole turn into a fraction of a degree.
+    if is_full_circle(arc):
+        return 360.0
     theta1, theta2 = arc_thetas(arc)
     eta2 = theta2 - 360.0 * math.floor((theta2 - theta1) / 360.0)
     if theta2 != theta1 and eta2 <= theta1:
@@ -96,3 +106,18 @@ def sample_arc(arc, steps: int = ARC_SAMPLE_STEPS) -> list:
     if not clockwise:
         points.reverse()
     return points
+
+
+def arc_extrema(arc):
+    """Endpoints and axis extrema on the swept arc, in (X diameter, Z)."""
+    yield arc.start
+    yield arc.end
+    start, _ = arc_thetas(arc)
+    sweep = arc_sweep(arc)
+    x, z = arc.centre
+    r = arc.radius
+    # arc_thetas measures angles from the positive radius axis towards Z.
+    for angle, point in ((0, (x + 2 * r, z)), (90, (x, z + r)),
+                         (180, (x - 2 * r, z)), (270, (x, z - r))):
+        if (angle - start) % 360 <= sweep:
+            yield point

@@ -50,6 +50,7 @@ vibe_cnc/
 ├── compensation.py         tool nose radius offset geometry (dialect-free)
 ├── lint_cycles.py          cycle-card and grooving blade checks
 ├── lint_machine.py         spindle, compensation and clearance checks on executed moves
+├── plot_geometry.py        automatic view bounds and zoom stability (GUI-free)
 ├── playback.py             line / cycle-step / timeline indexing (GUI-free)
 └── ... everything that exists stays
 specs/fanuc_0i_tf/

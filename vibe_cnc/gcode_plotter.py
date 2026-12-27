@@ -20,9 +20,10 @@ import matplotlib.patches as patches
 # GCodeParser lives in gcode_parser so it stays importable without a GUI stack.
 # Re-exported here because this module has always been its import site.
 from vibe_cnc.gcode_parser import GCodeParser
-from vibe_cnc.arc_geometry import arc_thetas, sample_arc
+from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
+from vibe_cnc.plot_geometry import fit_bounds, fit_limits
 from vibe_cnc.stock_model import StockPlayback, body_for, tool_at
 from vibe_cnc.tool_shape import (
     blade_outline, drill_outline, thread_outline, threading_tool,
@@ -363,7 +364,9 @@ class GCodePlotterWidget(QWidget):
         and Z is not. At exactly that squash the parameter angle equals the
         real angle in radius space, which is what arc_thetas returns.
         """
-        theta1, theta2 = arc_thetas(arc)
+        # A patch can start a full turn at zero. At an oblique angle,
+        # subtracting 360 again can leave a tiny positive sweep instead.
+        theta1, theta2 = (0., 360.) if is_full_circle(arc) else arc_thetas(arc)
         radius = arc.radius
         cx, cz = arc.centre
         # Transposing the axes reflects the plane, which reverses the sense of
@@ -723,70 +726,13 @@ class GCodePlotterWidget(QWidget):
                                     zorder=7, clip_on=True))
         return artists
 
-    def _fit_bounds(self):
-        """(z_min, z_max, x_min, x_max) of what the picture should frame.
-
-        That is what the tool cuts, plus the stock and the origin. The rapid
-        moves are left out on purpose: they run out to the tool-change
-        position, and framing them shrank the part to a sliver in one corner.
-        They are still drawn and stay reachable by zooming out.
-        """
-        toolpath = self.toolpath
-        points = []  # (x, z)
-        for move in toolpath.moves + toolpath.compensated:
-            if isinstance(move, Arc) or move.purpose != 'rapid':
-                points.extend((move.start, move.end))
-        for hit in self._collisions:
-            points.extend((hit.start, hit.end) if isinstance(hit, Move) else hit[:2])
-        stock = toolpath.stock
-        if stock:
-            points.append((stock.diameter, stock.z_front))
-            points.append((0.0, stock.z_front - stock.length))
-            if self.mirror:
-                # The view below the centre line is the same size again.
-                points.append((-stock.diameter, stock.z_front - stock.length))
-        if not points:
-            # Nothing is cut; a program of rapids alone still wants a frame.
-            for move in toolpath.moves:
-                points.extend((move.start, move.end))
-        if not points:
-            return None
-        # The centre line and the programmed zero: G54 is always drawn.
-        points.append((0.0, 0.0))
-
-        xs = [p[0] for p in points]
-        zs = [p[1] for p in points]
-        return min(zs), max(zs), min(xs), max(xs)
-
-    @staticmethod
-    def _range_changed(new, old) -> bool:
-        """True when a view limit pair changed in size by more than 20%."""
-        old_range = old[1] - old[0]
-        return abs((new[1] - new[0]) - old_range) / max(old_range, 0.1) > 0.2
-
     def _fit_view(self):
-        """Frames the work, unless the user has taken over the zoom.
-
-        Small edits leave the view where it is -- re-framing on every keystroke
-        makes the picture jump while typing -- and only a change of more than
-        20% in either direction re-frames it. The stored limits are applied
-        every time, because clear() throws the old ones away.
-        """
-        bounds = self._fit_bounds()
-        if bounds is not None and not self._manual_zoom:
-            z_min, z_max, x_min, x_max = bounds
-            z_pad = max(5.0, (z_max - z_min) * 0.1)
-            # X is a diameter: 10 of it is the same 5 mm of radius as the Z pad.
-            x_pad = max(10.0, (x_max - x_min) * 0.1)
-            new_xlim = (z_min - z_pad, z_max + z_pad)
-            new_ylim = (x_min - x_pad, x_max + x_pad)
-
-            if (self._last_xlim is None or self._last_ylim is None
-                    or self._range_changed(new_xlim, self._last_xlim)
-                    or self._range_changed(new_ylim, self._last_ylim)):
-                self._last_xlim = new_xlim
-                self._last_ylim = new_ylim
-
+        """Restore the view after clearing the axes, respecting manual zoom."""
+        if not self._manual_zoom:
+            bounds = fit_bounds(self.toolpath, self._collisions, self.mirror)
+            if bounds is not None:
+                self._last_xlim, self._last_ylim = fit_limits(
+                    bounds, self._last_xlim, self._last_ylim)
         self._apply_view()
 
     def _do_update(self):

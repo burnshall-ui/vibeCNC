@@ -452,6 +452,14 @@ class PlaybackTests(unittest.TestCase):
                        "G92 X19.2 Z-30. F2.\nX18.6\nX18.\nX17.4\nG00 X100.")
         self.assertEqual(model.at(-15.0), (0.0, 20.0))
 
+    def test_full_turn_from_an_oblique_start_cuts_the_opposite_side(self):
+        # Centre X40 Z-20, radius 5. The 24 chords approach diameter 30
+        # within 0.1 mm even when no vertex lands on the minimum.
+        for direction in ('G02', 'G03'):
+            with self.subTest(direction=direction):
+                model = played(f"(STOCK D50 L50)\nT0101\nG00 X48. Z-17.\n{direction} I-4. K-3.")
+                self.assertAlmostEqual(model.at(-20.)[1], 30., delta=0.1)
+
     def test_an_arc_is_followed_along_its_chords(self):
         # G02 from X20 Z-18 to X24 Z-20, R2: a fillet with its centre at X24
         # Z-18. Its middle sits 2 / sqrt(2) from the centre: radius
