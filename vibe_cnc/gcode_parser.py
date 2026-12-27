@@ -14,6 +14,7 @@ from .fanuc_blocks import Block, BlockStop, read_blocks, read_stock
 from .fanuc_cycle_calls import CycleCalls
 from .fanuc_cycles import (PATTERN_PASS_LIMIT, ROUGHING_PASS_LIMIT, box_corners,
                            pattern_passes, roughing_levels, roughing_pass)
+from .fanuc_tools import FANUC_TOOLS
 from .fanuc_modal import BOX_MODES, ModalState
 from .ir import Arc, Move, ProgramAnalysis, ToolChange, Toolpath
 from .tool_data import insert_radius, nose_direction_of, nose_offset
@@ -47,6 +48,7 @@ class GCodeParser:
     """Parser for Fanuc lathe G-code (X=diameter, Z=length)"""
 
     CONTROL_ID = "fanuc_0i_tf"
+    tool_format = FANUC_TOOLS
 
     # Points an arc is sampled at. The collision check needs them because an
     # arc bulges away from its chord, and the roughing cycle needs them to know
@@ -258,7 +260,7 @@ class GCodeParser:
                 for kind, a, b in self._calls.moves(line, g, (self.x, self.z), self._warn):
                     self._record_move(kind, a, b, line_num)
 
-        if self.state.apply_auxiliary(line):
+        if self.state.apply_auxiliary(line, self.tool_format):
             self._tool_changes.append(ToolChange(line_num, self.tool, (self.x, self.z)))
             tool_info = self.tool_items.get(self.tool, {})
             self.tnr = insert_radius(tool_info)

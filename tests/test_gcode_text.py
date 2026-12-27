@@ -4,6 +4,17 @@ from vibe_cnc.gcode_text import uppercase_code
 
 
 class SyntaxTests(unittest.TestCase):
+    def test_completion_filters_tool_words_and_respects_comments_without_qt(self):
+        from vibe_cnc.controls import load_control
+        rules = load_control().new_completion()
+        tools = [(5, "Drill", "T0512"), (6, "Invalid", None)]
+        for text in ("N10T05", "(note; T06)t0", "T"):
+            self.assertEqual(rules.suggest(text, tools), [("T0512", "Tool 5: Drill")])
+        for text in ("T06", "T9", "(G01 T", "G01 ; comment T", "M98 P", "G65 P"):
+            self.assertEqual(rules.suggest(text, tools), [], text)
+        self.assertIn(("P100", "Parameter P"), rules.suggest("G71 P"))
+
+
     def test_compact_words_and_unclosed_comments_without_qt(self):
         from vibe_cnc.controls import load_control
         line = "N1g075X.2(keep M30"

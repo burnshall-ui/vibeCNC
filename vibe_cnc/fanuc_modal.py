@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .fanuc_blocks import Block, tool_station
+from .fanuc_blocks import Block
 from .ir import Point
 
 BOX_MODES = ('G90', 'G92', 'G94')
@@ -50,7 +50,7 @@ class ModalState:
         elif g in (40, 41, 42):
             self.comp = f'G{g}'
 
-    def apply_auxiliary(self, line: Block) -> bool:
+    def apply_auxiliary(self, line: Block, tool_format) -> bool:
         """Apply F/S/M/T and report an explicit tool call, even a repeated one."""
         feed = line.value('F')
         if feed is not None:
@@ -64,10 +64,10 @@ class ModalState:
         for m in line.m_codes:
             if m in (3, 4, 5):
                 self.spindle = f'M{m:02d}'
-        digits = line.text('T')
+        digits = line.text(tool_format.address)
         if not digits or not digits.isdigit():
             return False
-        self.tool = tool_station(digits)
+        self.tool = tool_format.station(digits)
         return True
 
     def box_target(self, line: Block, start: Point) -> Point:

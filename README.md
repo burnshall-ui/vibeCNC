@@ -137,8 +137,8 @@ On macOS, use Command for the Ctrl shortcuts shown below.
    ```
 
 3. Save the file and restart the app. The profile selects the parser used by
-   the plotter, the lint rules, editor syntax and the specifications used by
-   completion and AI prompts. Review the machine limits and shop policies
+   the plotter, lint rules, editor syntax, completion rules, tool number
+   format and specifications used by AI prompts. Review the machine limits and shop policies
    separately when changing setups.
 
 `fanuc_0i_tf` (FANUC 0i-TF, system A) is the only supported ID and the
@@ -160,10 +160,17 @@ a new controller. See [controller registration](docs/PLAN.md#b-control-specifica
 ### Tools and offsets
 
 [tools/tools.json](tools/tools.json) supplies the simulation geometry.
-The last two digits in a tool call are the offset. Tool 5 with offset 12
-inserts `T0512` from the table or autocomplete. Older records default to 01.
-Check the offset against your control. Double-clicking inserts only the T
-word. Choose speed and feed separately for the operation.
+In the `fanuc_0i_tf` profile, the tool editor accepts stations 1–999 and
+offsets 00–99. These are simulator limits. Check the station and offset
+against your control. Double-clicking a row and completing `T05` both insert
+`T0512` for station 5 with offset 12. The parser uses station 5 for tool
+geometry. The last two digits select the offset in the written call.
+Choose speed and feed separately for the operation.
+
+A missing `offset` field in an older record defaults to 01. An explicit
+zero stays 00. An invalid offset appears as `?` in the table. Correct it
+in the tool editor before inserting the tool. Completion skips invalid
+calls and stays silent inside comments.
 
 | Tool | Fields used to draw it |
 |---|---|

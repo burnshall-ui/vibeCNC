@@ -70,7 +70,7 @@ class Main(QMainWindow):
 
         # --- LEFT: Tools/Macros with tabs ---
         self.table = QTableView()
-        self.table.setModel(ToolModel())
+        self.table.setModel(ToolModel(control=self.control))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.verticalHeader().hide()
@@ -125,7 +125,7 @@ class Main(QMainWindow):
         
         # --- Autocomplete: Install after Editor + Models ---
         self.completer = install_completer(self.editor, self.table.model(),
-                                           self.macroTable.model(), specs=self.specs)
+                                           self.macroTable.model(), control=self.control)
 
         # --- Assist: chat ---
         self.chat = QTextEdit(); self.chat.setReadOnly(True)
@@ -160,7 +160,7 @@ class Main(QMainWindow):
                                           tools=self.table.model().tool_data,
                                           tools_available=self.table.model().tools_available)
         # The position display above the picture, the timeline below it.
-        self.dro = DroPanel(self.cfg_colors)
+        self.dro = DroPanel(self.cfg_colors, tool_format=self.control.tool_format)
         self.timeline = Timeline(self.cfg_colors)
         simBox = QWidget(); sv = QVBoxLayout(simBox); sv.setContentsMargins(0, 0, 0, 0); sv.setSpacing(0)
         sv.addWidget(self.dro); sv.addWidget(self.plotter, 1); sv.addWidget(self.timeline)
@@ -1082,7 +1082,8 @@ class Main(QMainWindow):
         number, _, name = model.rows[index.row()]
         code = model.get_tool_code(number)
         if code is None:
-            self.status.showMessage(f"Check the offset for T{number:02d} in the tool editor.", 5000)
+            label = model.tool_format.label(number)
+            self.status.showMessage(f"Check the station and offset for {label} in the tool editor.", 5000)
             return
         self.editor.textCursor().insertText(code)
         self.status.showMessage(f"Tool {code} loaded: {name}", 3000)

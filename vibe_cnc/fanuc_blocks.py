@@ -10,25 +10,6 @@ from .ir import Point, Stock
 PROGRAM_END_CODES = frozenset({30, 2, 99})
 
 
-def tool_station(digits: str) -> int:
-    """The station precedes the two offset digits in this machine profile."""
-    return int(digits) // 100
-
-
-def offset_number(tool: dict) -> int | None:
-    """The two offset digits. Only legacy entries without a field default to 01."""
-    value = str(tool.get("offset", 1)).strip()
-    return int(value) if re.fullmatch(r"[0-9]{1,2}", value) else None
-
-
-def tool_word(number: int, tool: dict) -> str | None:
-    """Format the station and its selected offset for the editor."""
-    offset = offset_number(tool)
-    if offset is None:
-        return None
-    return f"T{number:02d}{offset:02d}"
-
-
 def word(text: str):
     """A code word as the control reads it: G96 also as G096, and run
     together with its neighbours as in N10G96S180M03; not G960, and not the

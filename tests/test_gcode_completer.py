@@ -40,6 +40,30 @@ class CompleterTests(unittest.TestCase):
             insert_completion(editor, None, "G01")
             self.assertEqual(editor.toPlainText(), before.removesuffix("G0") + "G01" + after)
 
+    def test_selected_completion_rules_drive_both_matching_and_insertion(self):
+        from dataclasses import replace
+        from vibe_cnc.controls import load_control
+        base = load_control()
+
+        class TestCompletion:
+            def __init__(self, specs, tool_format):
+                pass
+
+            def suggest(self, text, tools, macros):
+                return [("CALL", "test")] if text.endswith("@c") else []
+
+            def prefix(self, text):
+                return "@c"
+
+        control = replace(base, profile=replace(base.profile, completion_type=TestCompletion))
+        completer = GCodeCompleter(control=control)
+        editor = QPlainTextEdit()
+        self.addCleanup(editor.deleteLater)
+        editor.insertPlainText("N10@c")
+        self.assertTrue(completer.update_for_context(editor.toPlainText()))
+        insert_completion(editor, completer, completer.currentCompletion())
+        self.assertEqual(editor.toPlainText(), "N10CALL")
+
     def test_g9_offers_the_cycles_of_system_a(self):
         offered = self.suggest("G9")
 

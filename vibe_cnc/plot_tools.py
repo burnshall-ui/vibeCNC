@@ -19,7 +19,7 @@ SCREW_EDGE = '#5A626D'
 DRILL_FILL = '#3A414B'
 
 
-def draw_tool_changes(ax, shown, marker, label_color) -> list:
+def draw_tool_changes(ax, shown, marker, label_color, tool_format) -> list:
     """Marks where each tool change happens, one label per position.
 
     Changes usually start from the same safe point, so labelling each one
@@ -32,7 +32,7 @@ def draw_tool_changes(ax, shown, marker, label_color) -> list:
 
     artists = []
     for (z, x), tools in at_position.items():
-        label = ", ".join(f"T{t}" for t in dict.fromkeys(tools))
+        label = ", ".join(tool_format.label(t, compact=True) for t in dict.fromkeys(tools))
         artists += ax.plot(z, x, marker='D', color=marker, markersize=5, zorder=3)
         # Tool-change positions often sit outside the cut-framed view; clip
         # the label with its marker instead of letting it float in the margin.

@@ -138,6 +138,47 @@ class ToolEditorIntegrationTests(unittest.TestCase):
         self.assertEqual(self.model.index(0, 3).data(), "12")
         self.assertEqual(self._dialog(5).offset_input.value(), 12)
 
+    def test_out_of_range_station_must_be_corrected_before_saving(self):
+        record = {"t": 1000, "name": "Drill"}
+        tool_data.save_tools_json({"tool_table": [record]})
+        self.model.reload()
+        self.assertIsNone(self.model.get_tool_code(1000))
+        self.assertIsNone(self.model.get_tool_code(999))
+        dialog = self._dialog(1000)
+        with patch("vibe_cnc.dialogs.tool_editor.QMessageBox.warning") as warned:
+            dialog.save_tool()
+        warned.assert_called_once()
+        self.assertEqual(tool_data.load_tools_json()["tool_table"], [record])
+        dialog.t_input.setValue(8)
+        dialog.save_tool()
+        self.assertEqual(self.model.get_tool_code(8), "T0801")
+
+    def test_profile_format_reaches_dialog_completion_and_parser(self):
+        from dataclasses import replace
+        from vibe_cnc.controls import load_control
+        from vibe_cnc.gcode_completer import GCodeCompleter
+        base = load_control()
+
+        class TestParser(base.parser_type):
+            tool_format = replace(base.tool_format, offset_digits=1, station_max=20,
+                                  default_offset=3, address="H")
+
+        control = replace(base, profile=replace(base.profile, parser_type=TestParser))
+        self.model = tool_model.ToolModel(control=control)
+        dialog = self._dialog()
+        self.assertEqual(dialog.t_input.maximum(), 20)
+        self.assertEqual(dialog.offset_input.maximum(), 9)
+        self.assertEqual(dialog.offset_input.value(), 3)
+        dialog.name_input.setText("Drill")
+        dialog.t_input.setValue(8)
+        dialog.save_tool()
+        self.assertEqual(self.model.get_tool_code(8), "H083")
+        self.assertEqual(self.model.index(3, 3).data(), "3")
+        completer = GCodeCompleter(tool_model=self.model)
+        self.assertEqual(completer.get_context_suggestions("H08")[0], ["H083"])
+        analysis = control.new_parser(-5, None, tools={}).analyze("H083")
+        self.assertEqual(analysis.toolpath.tool_changes[0].tool, 8)
+
     def test_bad_offset_is_not_silently_replaced(self):
         tool_data.save_tools_json({"tool_table": [{"t": 5, "name": "Drill", "offset": 100}]})
         self.model.reload()

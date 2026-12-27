@@ -6,7 +6,6 @@ from PyQt6.QtWidgets import (
     QLineEdit, QPushButton, QSpinBox, QComboBox, QMessageBox, QDoubleSpinBox
 )
 
-from vibe_cnc.fanuc_blocks import offset_number
 from vibe_cnc.tool_data import (
     NOSE_DIRECTION_LABELS,
     parse_tool_number,
@@ -24,6 +23,7 @@ class ToolEditorDialog(QDialog):
     def __init__(self, tool_model, tool_num=None, parent=None):
         super().__init__(parent)
         self.tool_model = tool_model
+        self.tool_format = fmt = tool_model.tool_format
         self.tool_num = tool_num
         self.is_new = (tool_num is None)
 
@@ -37,15 +37,15 @@ class ToolEditorDialog(QDialog):
         form = QFormLayout()
 
         self.t_input = QSpinBox()
-        self.t_input.setRange(1, 999)
-        self.t_input.setValue(1 if self.is_new else tool_num)
-        form.addRow("Tool Number (T):", self.t_input)
+        self.t_input.setRange(1, fmt.station_max)
+        form.addRow(f"Tool Number ({fmt.address}):", self.t_input)
 
         self.offset_input = QSpinBox()
-        self.offset_input.setRange(0, 99)
-        self.offset_input.setValue(1)
-        self.offset_input.setToolTip("Last two digits of the T word. Check against the control.")
-        form.addRow("Offset number (00–99):", self.offset_input)
+        self.offset_input.setRange(0, fmt.offset_max)
+        self.offset_input.setValue(fmt.default_offset)
+        self.offset_input.setToolTip("Check the offset against the control.")
+        self.offset_range = f"{fmt.offset_text(0)}–{fmt.offset_text(fmt.offset_max)}"
+        form.addRow(f"Offset number ({self.offset_range}):", self.offset_input)
 
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("e.g. CNMG1204P-S External")
@@ -158,8 +158,14 @@ class ToolEditorDialog(QDialog):
             self.reject()
             return
 
-        self.t_input.setValue(self.tool_num)
-        offset = offset_number(tool_data)
+        if 1 <= self.tool_num <= self.tool_format.station_max:
+            self.t_input.setValue(self.tool_num)
+        else:
+            # Do not let QSpinBox silently clamp a library record to another station.
+            self.t_input.setMinimum(0)
+            self.t_input.setSpecialValueText("Check station")
+            self.t_input.setValue(0)
+        offset = self.tool_format.offset(tool_data)
         if offset is None:
             self.offset_input.setMinimum(-1)
             self.offset_input.setSpecialValueText("Check offset")
@@ -194,8 +200,12 @@ class ToolEditorDialog(QDialog):
             QMessageBox.warning(self, "Validation", "Name must not be empty.")
             return
 
+        if not 1 <= t <= self.tool_format.station_max:
+            QMessageBox.warning(self, "Validation", f"Choose a station from 1 to {self.tool_format.station_max}.")
+            return
+
         if self.offset_input.value() < 0:
-            QMessageBox.warning(self, "Validation", "Choose an offset between 00 and 99.")
+            QMessageBox.warning(self, "Validation", f"Choose an offset in {self.offset_range}.")
             return
 
         # Build tool dict

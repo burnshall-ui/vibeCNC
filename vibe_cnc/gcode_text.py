@@ -51,7 +51,7 @@ def uppercase_code(line: str) -> str:
 # Match comment spans (parenthesized, including unclosed while typing, or
 # trailing ';') and Fanuc address words even in compact blocks like
 # N620G075X24.P500F0.05 without spaces between words.
-_COMMENT = re.compile(r'\([^)]*(?:\)|$)|;[^\n]*')
+COMMENT_SPANS = re.compile(r'\([^)]*(?:\)|$)|;[^\n]*')
 _WORD = re.compile(r'(?<![A-Z])([A-Z])([-+]?(?:\d+\.?\d*|\.\d+))', re.IGNORECASE)
 _G_NUM = re.compile(r'\d+(?:\.\d+)?')
 _AXIS_LETTERS = frozenset('XYZUWABCIKR')
@@ -76,7 +76,7 @@ def _words(segment, offset):
 
 def fanuc_spans(text):
     pos = 0
-    for comment in _COMMENT.finditer(text):
+    for comment in COMMENT_SPANS.finditer(text):
         yield from _words(text[pos:comment.start()], pos)
         yield comment.start(), comment.end(), 'comment'
         pos = comment.end()

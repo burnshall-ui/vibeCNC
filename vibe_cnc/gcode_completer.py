@@ -1,36 +1,18 @@
 # gcode_completer.py — Context-aware Autocomplete for G-Code
-import re
 
 from PyQt6.QtCore import Qt, QAbstractListModel, QModelIndex, QVariant, QObject, QEvent
 from PyQt6.QtWidgets import QCompleter
 from PyQt6.QtGui import QTextCursor
 
-from vibe_cnc.fanuc_blocks import code_only, word
+from vibe_cnc.controls import load_control
 from vibe_cnc.fonts import mono_css
-from vibe_cnc.macro_data import CALL_TYPES
-from vibe_cnc.specs import load_specs
+from vibe_cnc.specs import SpecError
 
 
 def _before_cursor(cursor):
     """The logical block up to the caret, including on wrapped lines."""
     cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor)
     return cursor.selectedText()
-
-
-def _prefix(text):
-    """Only the current address word, even in a compact block such as N10G0."""
-    match = re.search(r'[A-Za-z][+-]?[\d.]*$', text)
-    return match.group().upper() if match else ""
-
-
-def _dialect_tables(specs=None):
-    """(G-codes, M-codes) with a short text each. An M-code whose meaning the
-    machine builder decides says so."""
-    dialect = (specs if specs is not None else load_specs()).dialect
-    m_codes = {code: text + (" — machine-specific, see the machine's manual"
-                             if code in dialect.machine_specific else "")
-               for code, text in dialect.m_codes.items()}
-    return dict(dialect.g_codes), m_codes
 
 
 class GCodeCompleterModel(QAbstractListModel):
@@ -48,7 +30,7 @@ class GCodeCompleterModel(QAbstractListModel):
         if not index.isValid() or index.row() >= len(self.suggestions):
             return QVariant()
         
-        if role == Qt.ItemDataRole.DisplayRole:
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
             return self.suggestions[index.row()]
         elif role == Qt.ItemDataRole.ToolTipRole:
             if index.row() < len(self.descriptions):
@@ -67,34 +49,18 @@ class GCodeCompleterModel(QAbstractListModel):
 class GCodeCompleter(QCompleter):
     """Intelligent G-Code Autocompleter with Context-Awareness"""
 
-    AXES = {
-        "X": "X axis (diameter)",
-        "Z": "Z axis (length)",
-        "U": "U axis (incremental X)",
-        "W": "W axis (incremental Z)",
-        "I": "I axis (arc center X)",
-        "K": "K axis (arc center Z)",
-        "R": "R radius",
-    }
-    
-    # No D: "D, depth of cut" belonged to the one-block G71 of older controls.
-    # The 0i-TF takes G71 in two blocks, the depth as U of the first, and the
-    # hint taught a model to write a D the control does not read.
-    PARAMS = {
-        "F": "Feed rate",
-        "S": "Spindle speed",
-        "T": "Tool",
-        "P": "Parameter P",
-        "Q": "Parameter Q",
-        "N": "Sequence number",
-    }
-    
-    def __init__(self, tool_model=None, macro_model=None, parent=None, *, specs=None):
+    def __init__(self, tool_model=None, macro_model=None, parent=None, *, control=None, specs=None):
         self.custom_model = GCodeCompleterModel()
         super().__init__(self.custom_model, parent)
         
-        self.specs = specs if specs is not None else load_specs()
-        self.GCODES, self.MCODES = _dialect_tables(self.specs)
+        model_control = getattr(tool_model, "control", None)
+        self.control = control or model_control or load_control()
+        if model_control and model_control != self.control:
+            raise SpecError("Tool table and completion use different controls")
+        if (control or model_control) and specs is not None and specs != self.control.specs:
+            raise SpecError("Completion specs do not match the selected control")
+        self.specs = self.control.specs if specs is None else specs
+        self.rules = self.control.new_completion(self.specs)
         self.tool_model = tool_model
         self.macro_model = macro_model
         
@@ -128,114 +94,26 @@ class GCodeCompleter(QCompleter):
             }
         """.replace("__MONO__", mono_css()))
     
+    def _tools(self):
+        if self.tool_model is not None:
+            for number, _, name in self.tool_model.rows:
+                yield number, name, self.tool_model.get_tool_code(number)
+
+    def _macros(self):
+        if self.macro_model is not None:
+            for number, name, _ in self.macro_model.rows:
+                yield number, name, self.macro_model.get_macro(number)["call_type"]
+
     def get_context_suggestions(self, text_before_cursor):
-        """Generate context-based suggestions"""
-        suggestions = []
-        descriptions = []
-        
-        last_word = _prefix(text_before_cursor)
-        if not last_word:
-            # At the beginning: show common start tokens that exist in this dialect.
-            starters = [
-                ("N", "Block number"),
-                ("G00", self.GCODES.get("G00")),
-                ("G01", self.GCODES.get("G01")),
-                ("G71", self.GCODES.get("G71")),
-                ("T", "Tool"),
-                ("M03", self.MCODES.get("M03")),
-                ("M98", self.MCODES.get("M98")),
-            ]
-            for code, desc in starters:
-                if desc:
-                    suggestions.append(code)
-                    descriptions.append(desc)
-            return suggestions, descriptions
+        pairs = self.rules.suggest(text_before_cursor, self._tools(), self._macros())
+        return [code for code, _ in pairs], [description for _, description in pairs]
 
-        # 1. G-Code Completion
-        if last_word.startswith("G") and len(last_word) <= 3:
-            for code, desc in self.GCODES.items():
-                if code.startswith(last_word):
-                    suggestions.append(code)
-                    descriptions.append(desc)
-        
-        # 2. M-Code Completion
-        elif last_word.startswith("M") and len(last_word) <= 3:
-            for code, desc in self.MCODES.items():
-                if code.startswith(last_word):
-                    suggestions.append(code)
-                    descriptions.append(desc)
-        
-        # 3. Tool Completion (T01, T02, ...)
-        elif last_word.startswith("T") and len(last_word) <= 6:
-            if self.tool_model:
-                for row in self.tool_model.rows:
-                    tool_num = row[0]  # T-Number
-                    tool_name = row[2]  # Name
-                    tool_code = self.tool_model.get_tool_code(tool_num)
-                    if tool_code and tool_code.startswith(last_word):
-                        suggestions.append(tool_code)
-                        descriptions.append(f"Tool {tool_num}: {tool_name}")
-        
-        # Match the call type before the generic P parameter suggestion.
-        elif last_word.startswith("P") and self.macro_model is not None:
-            code = code_only(text_before_cursor)
-            call = next((name for name in CALL_TYPES if word(name).search(code)), None)
-            if call:
-                for number, name, _ in self.macro_model.rows:
-                    macro = self.macro_model.get_macro(number)
-                    address = f"P{number}"
-                    if macro["call_type"].upper() == call and address.startswith(last_word):
-                        suggestions.append(address)
-                        descriptions.append(f"Macro {number}: {name}")
-                return suggestions, descriptions
-            if last_word == "P":
-                suggestions.append("P100")
-                descriptions.append(self.PARAMS["P"])
-
-        # 4. Parameter Completion (X, Z, F, S, ...)
-        elif len(last_word) == 1 and last_word in "XZUWIKRFSTPQN":
-            param = last_word
-            # Show parameter hint
-            if param in self.AXES:
-                suggestions.append(param + "0.0")
-                descriptions.append(self.AXES[param])
-            elif param in self.PARAMS:
-                suggestions.append(param + "100")
-                descriptions.append(self.PARAMS[param])
-        
-        # Fallback for an unknown word
-        if not suggestions:
-            # Show top most frequent G-codes and M-codes present in this dialect.
-            common = ["G00", "G01", "G71", "G54", "G40", "G50", "G96", "M03", "M05", "M19", "M30"]
-            for code in common:
-                desc = self.GCODES.get(code) if code.startswith("G") else self.MCODES.get(code)
-                if desc:
-                    suggestions.append(code)
-                    descriptions.append(desc)
-            if not suggestions:
-                for code, desc in list(self.GCODES.items())[:5] + list(self.MCODES.items())[:5]:
-                    suggestions.append(code)
-                    descriptions.append(desc)
-        
-        return suggestions, descriptions
-    
     def update_for_context(self, text_before_cursor):
-        """Update completer based on context"""
         suggestions, descriptions = self.get_context_suggestions(text_before_cursor)
-        
-        prefix = _prefix(text_before_cursor)
-
-        # If only a single letter (G, M, T), then clear prefix
-        # so that all suggestions are shown
-        if len(prefix) == 1 and prefix in "GMT":
-            self.setCompletionPrefix("")
-        else:
-            self.setCompletionPrefix(prefix)
-        
-        # Update model
+        # The profile has already filtered the candidates for this context.
         self.custom_model.update_suggestions(suggestions, descriptions)
-        
-        return len(suggestions) > 0
+        self.setCompletionPrefix("")
+        return bool(suggestions) and self.setCurrentRow(0)
 
 
 class CompleterEventFilter(QObject):
@@ -301,9 +179,10 @@ class CompleterEventFilter(QObject):
             print(f"[Autocomplete] Error: {e}")
 
 
-def install_completer(editor, tool_model=None, macro_model=None, *, specs=None):
+def install_completer(editor, tool_model=None, macro_model=None, *, control=None, specs=None):
     """Install autocomplete on a GCodeEditor"""
-    completer = GCodeCompleter(tool_model, macro_model, editor, specs=specs)
+    completer = GCodeCompleter(tool_model, macro_model, editor,
+                               control=control or getattr(editor, "control", None), specs=specs)
     
     # IMPORTANT: Connect completer to widget
     completer.setWidget(editor)
@@ -323,7 +202,12 @@ def insert_completion(editor, completer, completion):
     """Replace only the typed prefix. Keep adjacent words and earlier lines."""
     cursor = editor.textCursor()
     if not cursor.hasSelection():
-        prefix = _prefix(_before_cursor(editor.textCursor()))
+        if completer is None:
+            control = getattr(editor, "control", None) or load_control()
+            rules = control.new_completion()
+        else:
+            rules = completer.rules
+        prefix = rules.prefix(_before_cursor(editor.textCursor()))
         if prefix:
             cursor.movePosition(QTextCursor.MoveOperation.Left,
                                 QTextCursor.MoveMode.KeepAnchor, len(prefix))

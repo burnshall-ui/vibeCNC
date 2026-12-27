@@ -37,6 +37,9 @@ def save_tools_json(payload: dict) -> None:
 
 def parse_tool_number(value):
     """Tool numbers arrive as int or str depending on who wrote the file."""
+    # Truncation could assign a different tool's geometry to a real station.
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):

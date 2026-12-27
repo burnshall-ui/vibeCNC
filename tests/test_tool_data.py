@@ -26,6 +26,32 @@ PAYLOAD = {
 }
 
 
+class ToolFormatTests(unittest.TestCase):
+    def test_inserted_words_round_trip_through_the_selected_parser(self):
+        from vibe_cnc.controls import load_control
+        control = load_control()
+        parser = control.new_parser(-5, None, tools={})
+        for station, record, expected in (
+                (1, {}, "T0101"), (5, {"offset": "00"}, "T0500"),
+                (5, {"offset": 12}, "T0512"), (999, {"offset": 99}, "T99999")):
+            with self.subTest(word=expected):
+                word = control.tool_format.word(station, record)
+                self.assertEqual(word, expected)
+                changes = parser.analyze("N10" + word + "\nT0000").toolpath.tool_changes
+                self.assertEqual([change.tool for change in changes], [station, 0])
+
+    def test_invalid_library_values_cannot_select_another_station(self):
+        from vibe_cnc.controls import load_control
+        fmt = load_control().tool_format
+        for station in (0, -1, 1000, True, 5.9):
+            self.assertIsNone(fmt.word(station, {}))
+        for offset in (-1, 100, None, "001", "1.5", True):
+            self.assertIsNone(fmt.word(5, {"offset": offset}))
+        self.assertIsNone(tool_data.parse_tool_number(5.9))
+        self.assertIsNone(tool_data.parse_tool_number(True))
+        self.assertEqual(tool_data.parse_tool_number("05"), 5)
+
+
 class ToolRowTests(unittest.TestCase):
     def test_rows_are_ordered_by_tool_number(self):
         self.assertEqual([r[0] for r in tool_data.tool_rows(PAYLOAD)], [1, 5, 7])

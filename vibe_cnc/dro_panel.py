@@ -10,6 +10,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
+from .controls import DEFAULT_TOOL_FORMAT
 from .readout import readout
 
 PANEL = '#14161A'
@@ -27,8 +28,9 @@ MOTION_CODES = ('G00', 'G01', 'G02', 'G03', 'G32', 'G90', 'G92', 'G94')
 class DroPanel(QWidget):
     """X and Z, tool, spindle, feed, modal codes and block, for one moment."""
 
-    def __init__(self, colors: dict, parent=None):
+    def __init__(self, colors: dict, parent=None, *, tool_format=DEFAULT_TOOL_FORMAT):
         super().__init__(parent)
+        self.tool_format = tool_format
         self.setObjectName("Dro")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._accent = colors.get('FANUC_YELLOW', '#FFC800')
@@ -158,7 +160,8 @@ class DroPanel(QWidget):
 
     def text(self) -> dict:
         """What is shown, as readout gives it -- for tests and the curious."""
-        return readout(self._modal, self._x, self._z, self._tool, self._move)
+        return readout(self._modal, self._x, self._z, self._tool, self._move,
+                       tool_format=self.tool_format)
 
     def _refresh(self):
         shown = self.text()

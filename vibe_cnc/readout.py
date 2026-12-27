@@ -19,6 +19,8 @@
 # and the motion code and the feed follow that move.
 import math
 
+from .controls import DEFAULT_TOOL_FORMAT
+
 # The order the modal codes are shown in: motion, then the settings a header
 # makes, then the spindle.
 CODE_ORDER = ('motion', 'plane', 'units', 'comp', 'feed_mode', 'css', 'wcs', 'spindle')
@@ -73,7 +75,7 @@ def _thousands(value) -> str:
 MOVE_CODES = {'rapid': 'G00', 'cut': 'G01', 'finish': 'G01', 'thread': 'G32'}
 
 
-def readout(modal, x, z, tool=None, move=None) -> dict:
+def readout(modal, x, z, tool=None, move=None, *, tool_format=DEFAULT_TOOL_FORMAT) -> dict:
     """The display's text for one moment of the playback.
 
     modal: the parser's state after the block; x (diameter) and z: where the
@@ -114,7 +116,7 @@ def readout(modal, x, z, tool=None, move=None) -> dict:
     return {
         'x': '' if x is None else f"{x:.3f}".replace('-', '−'),
         'z': '' if z is None else f"{z:.3f}".replace('-', '−'),
-        'tool': f"T{number:02d}" if number else '',
+        'tool': tool_format.label(number) if number else '',
         'tool_name': str((tool or {}).get('name') or '') if number else '',
         'speed': speed,
         'speed_actual': speed_actual,

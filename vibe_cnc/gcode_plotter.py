@@ -19,7 +19,7 @@ import matplotlib.patches as patches
 # GCodeParser lives in gcode_parser so it stays importable without a GUI stack.
 # Re-exported here because this module has always been its import site.
 from vibe_cnc.gcode_parser import GCodeParser as GCodeParser
-from vibe_cnc.controls import Control, load_control
+from vibe_cnc.controls import DEFAULT_TOOL_FORMAT, Control, load_control
 from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
@@ -72,8 +72,9 @@ class ToolpathPlotWidget(QWidget):
     # the kind of the move being made: its purpose ('rapid', 'cut', ...), or 'arc'.
     motion = pyqtSignal(float, float, int, float, str)
 
-    def __init__(self, colors: dict, parent=None):
+    def __init__(self, colors: dict, parent=None, *, tool_format=DEFAULT_TOOL_FORMAT):
         super().__init__(parent)
+        self.tool_format = tool_format
         self.colors = colors
         self.accent = colors.get('ACCENT', colors.get('FANUC_YELLOW', '#FFC800'))
         self.analysis = ProgramAnalysis()
@@ -404,7 +405,7 @@ class ToolpathPlotWidget(QWidget):
         shown = [tc for tc in toolpath.tool_changes if self._shown(tc.line)]
         if self._tools_shown != [tc.line for tc in shown]:
             self._drop('tools')
-            self._put('tools', draw_tool_changes(self.ax, shown, MARKER, AXIS_TEXT))
+            self._put('tools', draw_tool_changes(self.ax, shown, MARKER, AXIS_TEXT, self.tool_format))
             self._tools_shown = [tc.line for tc in shown]
 
         self._sync_stock()
@@ -941,8 +942,9 @@ class GCodePlotterWidget(ToolpathPlotWidget):
     def __init__(self, colors: dict, chuck_z: float = -5.0,
                  chuck_diameter: float = None, parent=None, *,
                  tools=None, tools_available: bool | None = None, control: Control | None = None):
-        super().__init__(colors, parent)
-        self.control = control if control is not None else load_control()
+        control = control or load_control()
+        super().__init__(colors, parent, tool_format=control.tool_format)
+        self.control = control
         self.parser = self.control.new_parser(chuck_z, chuck_diameter, tools=tools,
                                               tools_available=tools_available)
         self.analysis = self._empty_analysis()
