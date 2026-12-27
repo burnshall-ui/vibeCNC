@@ -597,6 +597,22 @@ class PlaybackPanelTests(PanelCase):
         win._sim_step()
         win.plotter._finish_glide()
 
+    def test_a_tool_edit_updates_the_stock_and_both_insertion_paths(self):
+        win = self.window()
+        win.editor.setPlainText("(STOCK D40 L50)\nT0505\nG00 X0. Z2.\nG01 Z-20. F0.1")
+        win.plotter.set_gcode(win.editor.toPlainText())
+        model = win.table.model()
+        for d in (6., 9.):
+            record = {"t": 5, "type": "drill", "d_mm": d, "name": "Drill", "offset": 12}
+            with mock.patch("vibe_cnc.tool_model.load_tools_json",
+                            return_value={"tool_table": [record]}):
+                model.reload()
+            self.assertEqual(win.plotter._stock_playback.at().at(-10.), (d, 40.))
+        win.editor.clear()
+        win.on_tool_double_click(model.index(0, 0))
+        self.assertEqual(win.editor.toPlainText(), "T0512")
+        self.assertEqual(win.completer.get_context_suggestions("T05")[0], ["T0512"])
+
     def test_only_executable_stops_interrupt_playback(self):
         win = self.window()
         win.btnOptStop.setChecked(True)

@@ -132,7 +132,12 @@ machine, these matter most:
 - `policies`: the header codes, units and work offset the linter expects, and
   the M-codes that must never be commented out.
 - [`tools/tools.json`](tools/tools.json): the tool library. The simulation
-  draws a tool from its ISO codes: the holder in `holder` (ISO 5608, e.g.
+  uses the tool number to look up its geometry. The tool editor stores the
+  last two digits of the T word in `offset`. For example, tool 5 with offset 12
+  inserts `T0512` from the table or autocomplete. Older records default to 01.
+  Check the offset against your control. Double-clicking inserts only the T
+  word. Choose speed and feed separately for the operation.
+  The simulation draws a tool from its ISO codes: the holder in `holder` (ISO 5608, e.g.
   `PCLNR2525`) and the insert at the start of `name` (ISO 1832, e.g.
   `CNMG1204...`); a drill from its `d_mm`; a grooving or parting tool from
   its `width_mm`, as a blade set on its corner towards the chuck, without a

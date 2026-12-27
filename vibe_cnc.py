@@ -108,6 +108,7 @@ class Main(QMainWindow):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)  # T
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)  # D
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)  # NAME
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setColumnWidth(0, 50)   # T: 5 Zeichen
         self.table.setColumnWidth(1, 60)   # D: 6 Zeichen
 
@@ -1418,27 +1419,17 @@ class Main(QMainWindow):
         dlg.exec()
     
     def on_tool_double_click(self, index):
-        """Double click: Insert tool code + S + F into editor"""
+        """Insert the selected tool. Library limits are not cutting parameters."""
         if not index.isValid():
             return
-        
-        row = index.row()
-        tool_row = self.table.model().rows[row]
-        tool_num = tool_row[0]
-        
-        # Get tool details
-        tool_model = self.table.model()
-        tool_code = tool_model.get_tool_code(tool_num)
-        S, F = tool_model.get_tool_speed_feed(tool_num)
-        
-        # Insert into editor at cursor position
-        cursor = self.editor.textCursor()
-        code = f"{tool_code} S{S} F{F}"
-        cursor.insertText(code)
-        
-        # Update status
-        tool_name = tool_model.get_tool_info(tool_num).get("name", "")
-        self.status.showMessage(f"Tool T{tool_num:02d}01 loaded: {tool_name}", 3000)
+        model = self.table.model()
+        number, _, name = model.rows[index.row()]
+        code = model.get_tool_code(number)
+        if code is None:
+            self.status.showMessage(f"Check the offset for T{number:02d} in the tool editor.", 5000)
+            return
+        self.editor.textCursor().insertText(code)
+        self.status.showMessage(f"Tool {code} loaded: {name}", 3000)
 
     # --- Persistence ---
     def closeEvent(self, e: QCloseEvent):

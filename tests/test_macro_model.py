@@ -76,6 +76,15 @@ class MacroModelTests(unittest.TestCase):
         self.assertEqual(self.model.rowCount(), 4)
         self.assertEqual(self.model.get_macro(9500)["name"], "Neues Makro")
 
+    def test_editing_a_text_number_replaces_the_original_record(self):
+        macro_data.save_macros_json({"macro_table": [{"nr": "9004", "name": "Old"}]})
+        self.model.reload()
+        dialog = self._dialog(9004)
+        dialog.name_input.setText("New")
+        dialog.save_macro()
+        self.assertEqual(self.model.rowCount(), 1)
+        self.assertEqual(self.model.get_macro(9004)["name"], "New")
+
     def test_edited_macro_shows_up_immediately(self):
         dialog = self._dialog(macro_nr=9004)
         dialog.name_input.setText("Umbenannt")

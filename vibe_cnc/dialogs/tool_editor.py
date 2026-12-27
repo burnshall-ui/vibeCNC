@@ -6,8 +6,10 @@ from PyQt6.QtWidgets import (
     QLineEdit, QPushButton, QSpinBox, QComboBox, QMessageBox, QDoubleSpinBox
 )
 
+from vibe_cnc.fanuc_blocks import offset_number
 from vibe_cnc.tool_data import (
     NOSE_DIRECTION_LABELS,
+    parse_tool_number,
     load_tools_json,
     save_tools_json,
 )
@@ -38,6 +40,12 @@ class ToolEditorDialog(QDialog):
         self.t_input.setRange(1, 999)
         self.t_input.setValue(1 if self.is_new else tool_num)
         form.addRow("Tool Number (T):", self.t_input)
+
+        self.offset_input = QSpinBox()
+        self.offset_input.setRange(0, 99)
+        self.offset_input.setValue(1)
+        self.offset_input.setToolTip("Last two digits of the T word. Check against the control.")
+        form.addRow("Offset number (00–99):", self.offset_input)
 
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("e.g. CNMG1204P-S External")
@@ -150,7 +158,12 @@ class ToolEditorDialog(QDialog):
             self.reject()
             return
 
-        self.t_input.setValue(tool_data.get('t', 1))
+        self.t_input.setValue(self.tool_num)
+        offset = offset_number(tool_data)
+        if offset is None:
+            self.offset_input.setMinimum(-1)
+            self.offset_input.setSpecialValueText("Check offset")
+        self.offset_input.setValue(offset if offset is not None else -1)
         self.name_input.setText(tool_data.get('name', ''))
 
         tool_type = tool_data.get('type', 'other')
@@ -181,9 +194,14 @@ class ToolEditorDialog(QDialog):
             QMessageBox.warning(self, "Validation", "Name must not be empty.")
             return
 
+        if self.offset_input.value() < 0:
+            QMessageBox.warning(self, "Validation", "Choose an offset between 00 and 99.")
+            return
+
         # Build tool dict
         tool_data = {
             "t": t,
+            "offset": self.offset_input.value(),
             "name": name,
             "type": self.type_combo.currentText(),
             "limits": {
@@ -215,12 +233,12 @@ class ToolEditorDialog(QDialog):
             # old record would vanish silently, and with it the insert radius
             # that nose compensation depends on. self.tool_num is None for a
             # new tool, so this covers both creating and renumbering.
-            if t != self.tool_num and any(item.get("t") == t for item in tool_table):
+            if t != self.tool_num and any(parse_tool_number(item.get("t")) == t for item in tool_table):
                 QMessageBox.warning(self, "Error", f"Tool number {t} already exists.")
                 return
 
             for i, item in enumerate(tool_table):
-                if item.get("t") == self.tool_num:
+                if not self.is_new and parse_tool_number(item.get("t")) == self.tool_num:
                     tool_table[i] = tool_data
                     break
             else:
@@ -253,7 +271,8 @@ class ToolEditorDialog(QDialog):
             j = load_tools_json()
 
             tool_table = j.get("tool_table", [])
-            tool_table = [item for item in tool_table if item.get("t") != self.tool_num]
+            tool_table = [item for item in tool_table
+                          if parse_tool_number(item.get("t")) != self.tool_num]
             j["tool_table"] = tool_table
 
             save_tools_json(j)

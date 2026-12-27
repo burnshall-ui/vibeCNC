@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (
     QLineEdit, QTextEdit, QPushButton, QSpinBox, QComboBox, QMessageBox
 )
 
-from vibe_cnc.macro_data import load_macros_json, save_macros_json
+from vibe_cnc.macro_data import load_macros_json, parse_macro_number, save_macros_json
 
 
 class MacroEditorDialog(QDialog):
@@ -124,12 +124,12 @@ class MacroEditorDialog(QDialog):
             # A number that is already taken must never be written over. The
             # old record would vanish silently. self.macro_nr is None for a new
             # macro, so this covers both creating and renumbering.
-            if nr != self.macro_nr and any(m.get("nr") == nr for m in macro_table):
+            if nr != self.macro_nr and any(parse_macro_number(m.get("nr")) == nr for m in macro_table):
                 QMessageBox.warning(self, "Error", f"Macro number {nr} already exists.")
                 return
 
             for i, item in enumerate(macro_table):
-                if item.get("nr") == self.macro_nr:
+                if not self.is_new and parse_macro_number(item.get("nr")) == self.macro_nr:
                     macro_table[i] = macro
                     break
             else:
@@ -160,7 +160,7 @@ class MacroEditorDialog(QDialog):
         try:
             payload = load_macros_json()
             payload["macro_table"] = [m for m in payload.get("macro_table", [])
-                                      if m.get("nr") != self.macro_nr]
+                                      if parse_macro_number(m.get("nr")) != self.macro_nr]
             save_macros_json(payload)
             self.macro_model.reload()
 

@@ -126,6 +126,31 @@ class ToolEditorIntegrationTests(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         return dialog
 
+    def test_offset_round_trips_independently_of_the_station(self):
+        tool_data.save_tools_json({"tool_table": [{"t": "05", "name": "Drill"}]})
+        self.model.reload()
+        dialog = self._dialog(tool_num=5)
+        self.assertEqual(dialog.offset_input.value(), 1)
+        dialog.offset_input.setValue(12)
+        dialog.save_tool()
+        self.assertEqual(self.model.rowCount(), 1)
+        self.assertEqual(self.model.get_tool_code(5), "T0512")
+        self.assertEqual(self.model.index(0, 3).data(), "12")
+        self.assertEqual(self._dialog(5).offset_input.value(), 12)
+
+    def test_bad_offset_is_not_silently_replaced(self):
+        tool_data.save_tools_json({"tool_table": [{"t": 5, "name": "Drill", "offset": 100}]})
+        self.model.reload()
+        self.assertIsNone(self.model.get_tool_code(5))
+        self.assertEqual(self.model.index(0, 3).data(), "?")
+        dialog = self._dialog(tool_num=5)
+        with patch("vibe_cnc.dialogs.tool_editor.QMessageBox.warning") as warned:
+            dialog.save_tool()
+        warned.assert_called_once()
+        dialog.offset_input.setValue(0)
+        dialog.save_tool()
+        self.assertEqual(self.model.get_tool_code(5), "T0500")
+
     def test_new_tool_shows_up_in_the_table_immediately(self):
         dialog = self._dialog()
         dialog.t_input.setValue(3)

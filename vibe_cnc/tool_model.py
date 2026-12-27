@@ -4,6 +4,7 @@
 # adapts it to QAbstractTableModel.
 from PyQt6.QtCore import QAbstractTableModel, Qt, QVariant
 
+from .fanuc_blocks import offset_number, tool_word
 from .tool_data import (  # noqa: F401 - load_tools_json is re-exported on purpose
     load_tools_json,
     parse_tool_number,
@@ -14,7 +15,7 @@ from .tool_data import (  # noqa: F401 - load_tools_json is re-exported on purpo
 
 
 class ToolModel(QAbstractTableModel):
-    HEADERS = ["T", "D", "NAME"]
+    HEADERS = ["T", "D", "NAME", "OFFSET"]
 
     def __init__(self):
         super().__init__()
@@ -47,30 +48,11 @@ class ToolModel(QAbstractTableModel):
         """Get detailed information about a specific tool"""
         return self.tool_data.get(tool_num, {})
 
-    def get_tool_code(self, tool_num: int) -> str:
-        """Generate G-code for tool (e.g. T0101)"""
-        return f"T{tool_num:02d}01"
-
-    def get_tool_speed_feed(self, tool_num: int) -> tuple:
-        """Get recommended speed and feed for tool (S, F)"""
-        tool = self.tool_data.get(tool_num, {})
-        limits = tool.get("limits", {})
-
-        # Default values if limits not set
-        vc_max = limits.get("vc_max", 150)
-        f_max = limits.get("f_max", 0.25)
-
-        # Calculate S (RPM) from vc_max (assuming material-dependent, using middle value)
-        # For demonstration: S = vc_max * 318 / d (dummy formula)
-        S = int(vc_max * 2)  # Simplified conversion
-
-        # F is direct
-        F = f_max
-
-        return (S, F)
+    def get_tool_code(self, tool_num: int) -> str | None:
+        return tool_word(tool_num, self.get_tool_info(tool_num))
 
     def rowCount(self, parent=None): return len(self.rows)
-    def columnCount(self, parent=None): return 3
+    def columnCount(self, parent=None): return len(self.HEADERS)
 
     def headerData(self, sec, orient, role):
         if role == Qt.ItemDataRole.DisplayRole and orient == Qt.Orientation.Horizontal:
@@ -80,5 +62,8 @@ class ToolModel(QAbstractTableModel):
         if not index.isValid(): return QVariant()
         r, c = index.row(), index.column()
         if role == Qt.ItemDataRole.DisplayRole:
+            if c == 3:
+                offset = offset_number(self.get_tool_info(self.rows[r][0]))
+                return f"{offset:02d}" if offset is not None else "?"
             return str(self.rows[r][c])
         return QVariant()
