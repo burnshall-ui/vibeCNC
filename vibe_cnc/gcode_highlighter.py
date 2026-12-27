@@ -13,6 +13,15 @@ class TitlePanel(QWidget):
         self.header.setMinimumHeight(28)
         v.addWidget(self.header); v.addWidget(content)
 
+# Match comment spans (parenthesized, including unclosed while typing, or
+# trailing ';') and Fanuc address words even in compact blocks like
+# N620G075X24.P500F0.05 without spaces between words.
+_COMMENT = re.compile(r'\([^)]*(?:\)|$)|;[^\n]*')
+_WORD = re.compile(r'(?<![A-Z])([A-Z])([-+]?(?:\d+\.?\d*|\.\d+))', re.IGNORECASE)
+_G_NUM = re.compile(r'\d+(?:\.\d+)?')
+_AXIS_LETTERS = frozenset('XYZUWABCIKR')
+
+
 class GCodeHighlighter(QSyntaxHighlighter):
     def __init__(self, doc, colors: dict):
         super().__init__(doc)
@@ -29,26 +38,33 @@ class GCodeHighlighter(QSyntaxHighlighter):
         self.fmtTM     = fmt(self.c['CYAN'], True)
         self.fmtCmt    = fmt(self.c['CRT_GREEN_DIM'])
 
-        self.rules = [
-            (re.compile(r'\bN\d+\b'),        self.fmtN),
-            (re.compile(r'\bG\d+(\.\d+)?\b'),self.fmtG),
-            (re.compile(r'\b[XYZABC][+\-]?\d+(\.\d+)?\b'), self.fmtAxis),
-            (re.compile(r'\b[FS][+\-]?\d+(\.\d+)?\b'),     self.fmtFS),
-            (re.compile(r'\b[TM]\d+\b'),     self.fmtTM),
-            (re.compile(r'\([^)]+\)'),       self.fmtCmt),
-            (re.compile(r';[^\n]*'),         self.fmtCmt),
-        ]
+    def _highlight_code(self, segment: str, offset: int):
+        for m in _WORD.finditer(segment):
+            letter = m.group(1).upper()
+            value = m.group(2)
+            fmt = None
+            if letter == 'N' and value.isdigit():
+                fmt = self.fmtN
+            elif letter == 'G' and _G_NUM.fullmatch(value):
+                fmt = self.fmtG
+            elif letter in ('T', 'M') and value.isdigit():
+                fmt = self.fmtTM
+            elif letter in _AXIS_LETTERS:
+                fmt = self.fmtAxis
+            elif letter in ('F', 'S'):
+                fmt = self.fmtFS
+            if fmt is not None:
+                self.setFormat(offset + m.start(), m.end() - m.start(), fmt)
 
     def highlightBlock(self, text: str):
-        # Comments first
-        for rx, fmt in self.rules[-2:]:
-            for m in rx.finditer(text):
-                self.setFormat(m.start(), m.end()-m.start(), fmt)
-        for rx, fmt in self.rules[:-2]:
-            for m in rx.finditer(text):
-                if self.format(m.start()).foreground().color().name() == QColor(self.c['CRT_GREEN_DIM']).name():
-                    continue
-                self.setFormat(m.start(), m.end()-m.start(), fmt)
+        pos = 0
+        for m in _COMMENT.finditer(text):
+            if m.start() > pos:
+                self._highlight_code(text[pos:m.start()], pos)
+            self.setFormat(m.start(), m.end() - m.start(), self.fmtCmt)
+            pos = m.end()
+        if pos < len(text):
+            self._highlight_code(text[pos:], pos)
 
 class LineNumberArea(QWidget):
     def __init__(self, editor):

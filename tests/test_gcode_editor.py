@@ -11,11 +11,11 @@ whatever else needs fixing -- a loaded file, a paste -- is fixed just after it.
 import unittest
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QTextCursor
+from PyQt6.QtGui import QTextCursor, QTextDocument
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from vibe_cnc.gcode_highlighter import GCodeEditor
+from vibe_cnc.gcode_highlighter import GCodeEditor, GCodeHighlighter
 
 COLORS = {'CRT_GREEN': '#6CFF6C', 'CRT_GREEN_DIM': '#4ACF4A', 'FANUC_YELLOW': '#FFC800',
           'CYAN': '#56D6FF', 'BG_DARK': '#1A1A1A', 'WHITE': '#EDEDED'}
@@ -163,6 +163,54 @@ class AutoUppercaseTests(unittest.TestCase):
         QTest.keyClicks(widget, "g")
 
         self.assertEqual(seen, ["G"])
+
+
+class HighlighterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def spans(self, line: str) -> list[tuple[str, str]]:
+        doc = QTextDocument()
+        highlighter = GCodeHighlighter(doc, COLORS)
+        doc.setPlainText(line)
+        highlighter.rehighlight()
+        block = doc.begin()
+        return [(line[r.start:r.start + r.length],
+                 r.format.foreground().color().name().upper())
+                for r in sorted(block.layout().formats(), key=lambda r: r.start)]
+
+    def test_compact_block_highlights_every_word_and_trailing_decimal(self):
+        self.assertEqual(self.spans("N620G075X24.P500F0.05"), [
+            ("N620", COLORS['WHITE']),
+            ("G075", COLORS['CRT_GREEN']),
+            ("X24.", COLORS['FANUC_YELLOW']),
+            ("F0.05", COLORS['FANUC_YELLOW']),
+        ])
+
+    def test_lathe_incremental_and_arc_words_and_leading_decimal(self):
+        self.assertEqual(self.spans("N380 G42 G01 U2. W-2. R.5 F.10 T0101 M03"), [
+            ("N380", COLORS['WHITE']),
+            ("G42", COLORS['CRT_GREEN']),
+            ("G01", COLORS['CRT_GREEN']),
+            ("U2.", COLORS['FANUC_YELLOW']),
+            ("W-2.", COLORS['FANUC_YELLOW']),
+            ("R.5", COLORS['FANUC_YELLOW']),
+            ("F.10", COLORS['FANUC_YELLOW']),
+            ("T0101", COLORS['CYAN']),
+            ("M03", COLORS['CYAN']),
+        ])
+
+    def test_comments_mask_code_including_unclosed_parentheses_and_inline_notes(self):
+        self.assertEqual(self.spans("G01(G00 ; X10)X20. ; M03"), [
+            ("G01", COLORS['CRT_GREEN']),
+            ("(G00 ; X10)", COLORS['CRT_GREEN_DIM']),
+            ("X20.", COLORS['FANUC_YELLOW']),
+            ("; M03", COLORS['CRT_GREEN_DIM']),
+        ])
+        self.assertEqual(self.spans("(unclosed G00 X10."), [
+            ("(unclosed G00 X10.", COLORS['CRT_GREEN_DIM']),
+        ])
 
 
 if __name__ == "__main__":
