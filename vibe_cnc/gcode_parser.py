@@ -106,6 +106,7 @@ class GCodeParser:
         # None when the code never ends -- a snippet, or a program that lost
         # its M30.
         self.program_end = None
+        self.cycle_lines = set()  # Includes setups that emit no moves.
         self.stops: dict[int, BlockStop] = {}
         # G76: what its first block sets holds until the next first block.
         self.thread_finishes = 1      # m: passes at full depth after the roughing
@@ -295,6 +296,7 @@ class GCodeParser:
             elif g in CYCLE_CODES:
                 # A cycle call, not a motion mode: the previously active G00/G01
                 # stays in force for the blocks that follow (Fanuc behaviour).
+                self.cycle_lines.add(line_num)
                 self.cycle = f'G{g:02d}'
                 if g in (70, 71, 72, 73):
                     missing = [a for a in 'PQ' if self._word(line, a) is None]

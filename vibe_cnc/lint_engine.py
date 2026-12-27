@@ -161,10 +161,16 @@ class LintEngine:
                                          related_code="G76"))
 
         # 5b) The spindle runs before the tool cuts.
-        if not snippet:
-            finds.extend(self._spindle_findings(lines))
+        parser, failure = self._parse(code)
+        if parser is not None and not snippet:
+            finds.extend(self._spindle_findings(parser))
 
         # 6) G41/G42 – simple checks (Fanuc TNR)
+        first_moves = {}
+        if parser is not None:
+            for move in parser.toolpath.moves:
+                first_moves.setdefault(move.line, move)
+        pending_entry = False
         comp_active = False
         current_tool = None
         tool_map = {}
@@ -189,6 +195,8 @@ class LintEngine:
 
         for i, ln in enumerate(lines):
             code_ln = self._strip_comments(ln)
+            if parser is not None and i + 1 not in parser.modal:
+                continue
             # Tool change
             m_t = TOOL_WORD.search(code_ln)
             if m_t:
@@ -232,22 +240,21 @@ class LintEngine:
                                              f"Tool T{current_tool:02d}: nose_direction missing (tools.json) "
                                              "— compensation assumes 0 (nose point = centre).",
                                              token=f"T{current_tool:02d}"))
-                # Check lead-in for next move (next line with movement)
-                for j in range(i+1, min(i+6, len(lines))):
-                    nxt = self._strip_comments(lines[j])
-                    if self._XZ_WORD.search(nxt):
-                        if self._G00.search(nxt):
-                            finds.append(self._f(j+1, WARNING, "TNR_LEADIN_RAPID",
-                                                 "Lead-in must not use G00 — use G01.",
-                                                 hint="Make the first move after G41/G42 a G01."))
-                        if self._G02.search(nxt) or self._G03.search(nxt):
-                            finds.append(self._f(j+1, WARNING, "TNR_LEADIN_ARC",
-                                                 "Avoid arcs directly after G41/G42 (use linear lead-in).",
-                                                 hint="Put a straight G01 move between G41/G42 "
-                                                      "and the first arc."))
-                        break
+                pending_entry = True
             if self._G40.search(code_ln):
-                comp_active = False
+                comp_active = pending_entry = False
+            if pending_entry and i + 1 in first_moves:
+                pending_entry = False
+                move = first_moves[i + 1]
+                if move.purpose == "rapid":
+                    finds.append(self._f(move.line, WARNING, "TNR_LEADIN_RAPID",
+                                         "Lead-in must not use G00 — use G01.",
+                                         hint="Make the first move with G41/G42 a G01."))
+                elif isinstance(move, Arc):
+                    finds.append(self._f(move.line, WARNING, "TNR_LEADIN_ARC",
+                                         "Avoid arcs directly after G41/G42 (use linear lead-in).",
+                                         hint="Put a straight G01 move between G41/G42 "
+                                              "and the first arc."))
 
         # 6b) A grooving cycle that steps further than its blade is wide.
         finds.extend(self._groove_step_findings(lines, tool_map))
@@ -262,7 +269,6 @@ class LintEngine:
         # 7) Geometry the parser could not make sense of, moves into the
         #    chuck, and where the tool stands when the turret indexes and
         #    when the program ends
-        parser, failure = self._parse(code)
         if parser is not None:
             finds.extend(self._parser_findings(parser))
             finds.extend(self._tool_change_findings(parser, lines))
@@ -318,57 +324,22 @@ class LintEngine:
         except (AttributeError, TypeError, ValueError):
             return 0.0
 
-    _G00, _G02, _G03 = word("G00"), word("G02"), word("G03")
     _G40, _G41, _G42 = word("G40"), word("G41"), word("G42")
     _G50, _G76, _G96 = word("G50"), word("G76"), word("G96")
     _NO_COMP_CYCLE = re.compile(r'(?<![A-Z])G(7[4-6])(?!\d)', re.IGNORECASE)
     _G28_G30 = re.compile(r'(?<![A-Z])G0*(?:28|30)(?!\d)', re.IGNORECASE)
     _S_WORD = re.compile(r'(?<![A-Z])S\d', re.IGNORECASE)
-    _XZ_WORD = re.compile(r'(?<![A-Z])[XZ][-+]?[\d.]', re.IGNORECASE)
 
-    # Spindle on (M03, M04) and off (M05); not M30, M40 or M50.
-    _SPINDLE = re.compile(r'(?<![A-Z])M0*([345])(?!\d)', re.IGNORECASE)
-    # The motion group: G00 rapid, G01-G03 cutting. G0 and G1 are the same.
-    _MOTION = re.compile(r'(?<![A-Z])G0*([0-3])(?!\d)', re.IGNORECASE)
-    # A cycle cuts whatever motion was active: G70-G76, and G90, G92, G94 on
-    # a block with a target (without one they are another G-code system's
-    # words, which G-code system A does not have).
-    _CUTTING_CYCLE = re.compile(r'(?<![A-Z])G(?:7[0-6]|9[024])(?!\d)', re.IGNORECASE)
-    _AXIS = re.compile(r'(?<![A-Z])[XZUW][-+]?[\d.]', re.IGNORECASE)
-    # Blocks whose X/Z/U/W are no cut, whatever motion is active: the dwell
-    # (G04 X1. is a second), offset setting, the reference returns -- M05 then
-    # G28 U0 W0 is the usual end of a program -- and G50 X Z.
-    _NOT_A_MOVE = re.compile(r'(?<![A-Z])G(?:0*4|10|2[789]|30|50)(?!\d)', re.IGNORECASE)
-
-    def _spindle_findings(self, lines) -> List[Diagnostic]:
-        """A cutting move or a cycle while the spindle is not running: no M03
-        or M04 before it, or an M05 since.
-
-        With feed per revolution (G99) the axes then wait for a spindle that
-        never turns; with feed per minute (G98) the tool is fed into a
-        standing part. Both start a program that cannot be right. One finding
-        per stretch without the spindle, at its first cut: the moves after it
-        are the same fault. A whole program only -- a snippet goes into a
-        program that starts the spindle, as is_snippet explains.
-        """
+    def _spindle_findings(self, parser) -> List[Diagnostic]:
+        """Report the first cut or cycle in each interval without a spindle start."""
+        cuts = {move.line for move in parser.toolpath.moves if move.purpose != "rapid"}
         found = []
-        running, reported, motion = False, False, None
-        for i, ln in enumerate(lines):
-            code = self._strip_comments(ln)
-            # An M03 on the block of the move counts: the control turns the
-            # spindle on before it moves.
-            for m in self._SPINDLE.findall(code):
-                running = m in ("3", "4")
-                if not running:
-                    reported = False
-            for g in self._MOTION.findall(code):
-                motion = int(g)
-            cycle = self._CUTTING_CYCLE.search(code)
-            axis = None if self._NOT_A_MOVE.search(code) else self._AXIS.search(code)
-            cuts = bool(cycle and (cycle.group(0)[1] == "7" or axis)) or (motion in (1, 2, 3)
-                                                                          and axis is not None)
-            if cuts and not running and not reported:
-                found.append(self._f(i + 1, ERROR, "SPINDLE_NOT_STARTED",
+        reported = False
+        for line, state in parser.modal.items():
+            if state["spindle"] in ("M03", "M04"):
+                reported = False
+            elif not reported and (line in cuts or line in parser.cycle_lines):
+                found.append(self._f(line, ERROR, "SPINDLE_NOT_STARTED",
                                      "The tool cuts with the spindle not running: no M03 or M04 "
                                      "before this move, or an M05 since.",
                                      hint="Start the spindle (G97 S... M03, or G50 S... and G96 "

@@ -276,12 +276,34 @@ class SpindleTests(unittest.TestCase):
 
         self.assertEqual(self.found(code), [])
 
+    def test_nothing_cuts_after_the_end(self):
+        found = LintEngine(make_cfg()).run_all("M30\nG01 X10. Z-5. F0.2")
+        self.assertEqual([(f.line, f.rule) for f in found], [(2, "CODE_AFTER_END")])
+
     def test_m30_is_not_m3_and_m50_is_not_m5(self):
-        self.assertEqual(self.found("M30\nG01 X10. Z-5. F0.2"), [(2, "ERROR")])
+        self.assertEqual(self.found("G01 X10 M30"), [(1, "ERROR")])
+        self.assertFalse(self.found("G01 X10 M03\nM30"))
         self.assertEqual(self.found("G97 S800 M03\nM50\nG01 X10. Z-5. F0.2\nM30"), [])
 
     def test_a_snippet_gets_its_spindle_from_the_program_it_goes_into(self):
         self.assertEqual(self.found("G00 X52. Z2.\nG01 Z-15. F0.2", snippet=True), [])
+
+    def test_thread_and_modal_cycle_repeats_are_cuts(self):
+        self.assertEqual(self.found("G00 X40\nG32 Z-5 F2\nM30"), [(2, "ERROR")])
+        for g, repeat in ((90, "X28"), (92, "X28"), (94, "Z-6")):
+            with self.subTest(g=g):
+                code = f"G00 X40 Z2\nG{g} X30 Z-5 F1 M04\nM05\n{repeat}\nM30"
+                self.assertEqual(self.found(code), [(4, "ERROR")])
+
+    def test_macro_arguments_and_skipped_blocks_do_not_cut_or_stop_the_spindle(self):
+        self.assertFalse(self.found("G01 F1\nG65 P123 X4\nM30"))
+        code = ("G00 X40 Z2 M03\nG71 U1\nG71 P10 Q20\nN10 G00 X30 M05\n"
+                "N20 G01 Z-5\nG01 X32\nM30")
+        self.assertFalse(self.found(code))
+
+    def test_one_finding_until_the_spindle_runs_again(self):
+        code = "G01 X10\nM05\nZ-1\nM03\nM05\nZ-2\nM30"
+        self.assertEqual(self.found(code), [(1, "ERROR"), (6, "ERROR")])
 
     def test_the_sample_programs_start_their_spindles(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -289,6 +311,24 @@ class SpindleTests(unittest.TestCase):
             with self.subTest(program=name), \
                     open(os.path.join(root, "programs", name), encoding="utf-8") as handle:
                 self.assertEqual(self.found(handle.read()), [])
+
+
+class LeadInTests(unittest.TestCase):
+    def found(self, code):
+        found = LintEngine(make_cfg()).run_all(code, snippet=True)
+        return [(f.line, f.rule) for f in rules(found, "TNR_LEADIN_")]
+
+    def test_first_move_including_the_enabling_line(self):
+        self.assertEqual(self.found("G42 G00 X20"), [(1, "TNR_LEADIN_RAPID")])
+        self.assertEqual(self.found("G41\n(G01 X1)\n\n\n\n\nG65 X2\nW2"),
+                         [(8, "TNR_LEADIN_RAPID")])
+        self.assertEqual(self.found("G42\nG02 U4 R2"), [(2, "TNR_LEADIN_ARC")])
+        self.assertFalse(self.found("G42 G01 X20\nG02 Z-2 R2"))
+        self.assertFalse(self.found("G42\nG01 W1\nG02 X2 R2"))
+
+    def test_cancel_or_end_before_the_first_move(self):
+        for end in ("G40", "G40 G00 U1", "M30"):
+            self.assertFalse(self.found(f"G41\n{end}\nG00 X30"))
 
 
 class LintEngineParserWarningTests(unittest.TestCase):
