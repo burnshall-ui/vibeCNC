@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from itertools import groupby
 from typing import Literal
 
-from .ir import ProgramAnalysis, Toolpath
+from .ir import ProgramAnalysis, ToolChange, Toolpath
 
 LINE_MS = 200
 SINGLE_BLOCK_MS = 500
@@ -24,10 +24,17 @@ class ToolChangeIndex:
     """One tool lookup shared by the rendered tool, path colours and stock."""
 
     def __init__(self, path: Toolpath):
-        self.changes = sorted((c.line, c.tool) for c in path.tool_changes)
+        self.changes = sorted(path.tool_changes, key=lambda change: change.line)
+        self.lines = tuple(change.line for change in self.changes)
+
+    def change_at(self, line: int) -> ToolChange | None:
+        """The latest tool change, including blocks with no movement."""
+        end = bisect_right(self.lines, line)
+        return self.changes[end - 1] if end else None
 
     def at(self, line: int) -> int:
-        return tool_at(line, self.changes)
+        change = self.change_at(line)
+        return change.tool if change else 0
 
 
 class PlaybackIndex:

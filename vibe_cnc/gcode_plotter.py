@@ -11,7 +11,6 @@ from matplotlib.collections import LineCollection
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
-from matplotlib.transforms import Affine2D
 from matplotlib.path import Path
 import matplotlib.patches as patches
 
@@ -25,10 +24,7 @@ from vibe_cnc.playback import PlaybackIndex
 from vibe_cnc.plot_stock import draw_blank, draw_material
 from vibe_cnc.plot_geometry import fit_bounds, fit_limits
 from vibe_cnc.stock_model import StockPlayback, body_for
-from vibe_cnc.tool_shape import (
-    blade_outline, drill_outline, thread_outline, threading_tool,
-    turning_outline, turning_tool,
-)
+from vibe_cnc.plot_tools import ToolLayer, draw_tool_changes
 
 # The look: graphite under the part, and Fanuc yellow (`ui.fanuc_yellow` in
 # config.yaml) for the move being made and nothing else, so it stays a signal.
@@ -57,15 +53,6 @@ PATH_COLOURS = {
 GHOST_ALPHA = 0.28
 # Chords an arc ahead of the playback is drawn with.
 ARC_CHORDS = 24
-
-# The tool, where the playback has it: holder, insert with a yellow edge, the
-# screw that holds it; a grooving blade in its holder; or the drill.
-HOLDER_FILL = '#343B45'
-HOLDER_EDGE = '#6A7482'
-INSERT_FILL = '#20242B'
-SCREW_FILL = '#14171B'
-SCREW_EDGE = '#5A626D'
-DRILL_FILL = '#3A414B'
 
 # A datum mark: a circle with two opposite quarters filled.
 ORIGIN_MARK = Path.make_compound_path(Path.wedge(0, 90), Path.wedge(180, 270))
@@ -136,7 +123,6 @@ class GCodePlotterWidget(QWidget):
         self._static_bg = None
         self._scene_bg = None
         self._glow = []
-        self._tool_art = {}   # tool number -> its artists in the motion layer
         # A move running its course: see _start_glide. 50 frames a second at most.
         self._glide = None
         self._glide_timer = QTimer(self)
@@ -198,7 +184,7 @@ class GCodePlotterWidget(QWidget):
         self.ax.clear()
         self._scene = {}
         self._glow = []
-        self._tool_art = {}
+        self._tools = ToolLayer(self.ax, self.analysis.tool_items, self.colors['FANUC_YELLOW'])
         self.highlight_artist = None
         self._invalidate()
         self._setup_plot()
@@ -310,27 +296,6 @@ class GCodePlotterWidget(QWidget):
                                              angle=0, theta1=90.0 - theta2,
                                              theta2=90.0 - theta1, **style))
 
-    def _draw_tool_changes(self, shown) -> list:
-        """Marks where each tool change happens, one label per position.
-
-        Changes usually start from the same safe point, so labelling each one
-        printed T5 and T1 on top of each other.
-        """
-        at_position = {}
-        for tc in shown:
-            key = (round(tc.at[1], 3), round(tc.at[0], 3))
-            at_position.setdefault(key, []).append(tc.tool)
-
-        artists = []
-        for (z, x), tools in at_position.items():
-            label = ", ".join(f"T{t}" for t in dict.fromkeys(tools))
-            artists += self.ax.plot(z, x, marker='D', color=MARKER, markersize=5, zorder=3)
-            # Tool-change positions often sit outside the cut-framed view; clip
-            # the label with its marker instead of letting it float in the margin.
-            artists.append(self.ax.text(z, x, f"  {label}", color=AXIS_TEXT, fontsize=8,
-                                        va='center', clip_on=True))
-        return artists
-
     @staticmethod
     def _kind_of(move) -> str:
         """What a move is drawn as: its purpose, or 'arc'."""
@@ -387,7 +352,7 @@ class GCodePlotterWidget(QWidget):
         self._ahead_for = None
         self._tools_shown = None
         self._stock_drawn = None
-        self._tool_art = {}
+        self._tools = ToolLayer(self.ax, self.analysis.tool_items, self.colors['FANUC_YELLOW'])
         self._invalidate()
         self.highlight_artist = None  # Invalid after clear() - will be recreated
         self._setup_plot()
@@ -475,7 +440,7 @@ class GCodePlotterWidget(QWidget):
         shown = [tc for tc in toolpath.tool_changes if self._shown(tc.line)]
         if self._tools_shown != [tc.line for tc in shown]:
             self._drop('tools')
-            self._put('tools', self._draw_tool_changes(shown))
+            self._put('tools', draw_tool_changes(self.ax, shown, MARKER, AXIS_TEXT))
             self._tools_shown = [tc.line for tc in shown]
 
         self._sync_stock()
@@ -612,8 +577,7 @@ class GCodePlotterWidget(QWidget):
 
     def _motion_artists(self):
         artists = list(self._glow)
-        artists += [artist for drawn in self._tool_art.values() for artist in drawn
-                    if artist.get_visible()]
+        artists += self._tools.visible
         if self.highlight_artist is not None and self.highlight_artist.axes is self.ax:
             artists.append(self.highlight_artist)
         return artists
@@ -660,9 +624,12 @@ class GCodePlotterWidget(QWidget):
         if self._glide is not None:
             return self._glide['at']
         current = self._current_move()
-        if current is None:
+        if self.live_max_line is None:
             return None
-        return self._points_of(self.toolpath.moves[current])[-1]
+        change = self.playback.tools.change_at(self.live_max_line)
+        if change and (current is None or change.line > self.toolpath.moves[current].line):
+            return change.at
+        return self.toolpath.moves[current].end if current is not None else None
 
     def _update_motion(self):
         """Puts the motion layer where the playback is."""
@@ -675,90 +642,16 @@ class GCodePlotterWidget(QWidget):
                 segments = self._segments_of(self.toolpath.moves[current])
         for collection in self._glow:
             collection.set_segments(segments)
-        self._place_tool(current)
-        self._draw_highlight()
+        # A tool change can follow the last movement on a line of its own.
         point = self._tool_point()
+        number = self.playback.tools.at(self.live_max_line) if point is not None else None
+        self._tools.place(number, point)
+        self._draw_highlight()
         if point is not None:
             gliding = self._glide['progress'] if self._glide is not None else 0.0
             kind = self._kind_of(self.toolpath.moves[current]) if current is not None else ''
             self.motion.emit(float(point[0]), float(point[1]), self._moves_reached(),
                              gliding, kind)
-
-    def _place_tool(self, current):
-        """Puts the tool of the move being made at its tip; hides the others."""
-        number = None
-        point = None
-        if current is not None:
-            line = self.toolpath.moves[current].line
-            number = self.playback.tools.at(line)
-            point = self._tool_point()
-        for other, artists in self._tool_art.items():
-            if other != number:
-                for artist in artists:
-                    artist.set_visible(False)
-        if number is None or point is None:
-            return
-        at_tip = Affine2D().translate(point[1], point[0]) + self.ax.transData
-        for artist in self._tool_artists(number):
-            artist.set_transform(at_tip)
-            artist.set_visible(True)
-
-    def _tool_artists(self, number) -> list:
-        """The artists that draw one tool, made the first time it is needed.
-
-        Drawn from tool_shape at the tool's real size, X doubled as everywhere
-        in this plot. A tool whose codes say too little gets none: the ring
-        marks it.
-        """
-        if number in self._tool_art:
-            return self._tool_art[number]
-        record = self.analysis.tool_items.get(number)
-        accent = self.colors['FANUC_YELLOW']
-
-        def plotted(points):
-            return [(dz, 2.0 * dr) for dz, dr in points]
-
-        artists = []
-        shape = turning_tool(record)
-        thread = threading_tool(record) if shape is None else None
-        body = body_for(record)
-        if shape is not None or thread is not None:
-            outline = turning_outline(shape) if shape is not None else thread_outline(thread)
-            insert = plotted(outline['insert'])
-            artists.append(patches.Polygon(plotted(outline['holder']), closed=True,
-                                           facecolor=HOLDER_FILL, edgecolor=HOLDER_EDGE,
-                                           linewidth=1.0, zorder=7.8, gid='holder'))
-            for width, alpha in ((6.0, 0.08), (3.0, 0.18)):
-                artists.append(patches.Polygon(insert, closed=True, facecolor='none',
-                                               edgecolor=accent, linewidth=width, alpha=alpha,
-                                               joinstyle='round', zorder=7.9))
-            artists.append(patches.Polygon(insert, closed=True, facecolor=INSERT_FILL,
-                                           edgecolor=accent, linewidth=1.3, joinstyle='round',
-                                           zorder=8, gid='insert'))
-            (hz, hr), radius = outline['hole']
-            artists.append(patches.Ellipse((hz, 2.0 * hr), 2.0 * radius, 4.0 * radius,
-                                           facecolor=SCREW_FILL, edgecolor=SCREW_EDGE,
-                                           linewidth=1.0, zorder=8.1))
-        elif body.kind == 'blade':
-            outline = blade_outline(body.width)
-            artists.append(patches.Polygon(plotted(outline['holder']), closed=True,
-                                           facecolor=HOLDER_FILL, edgecolor=HOLDER_EDGE,
-                                           linewidth=1.0, zorder=7.8, gid='holder'))
-            artists.append(patches.Polygon(plotted(outline['insert']), closed=True,
-                                           facecolor=INSERT_FILL, edgecolor=accent,
-                                           linewidth=1.3, joinstyle='round', zorder=8,
-                                           gid='insert'))
-        elif body.kind == 'drill':
-            artists.append(patches.Polygon(plotted(drill_outline(2.0 * body.radius)),
-                                           closed=True, facecolor=DRILL_FILL, edgecolor=accent,
-                                           linewidth=1.3, joinstyle='round', zorder=8,
-                                           gid='drill'))
-        for artist in artists:
-            self.ax.add_artist(artist)
-            artist.set_animated(True)
-            artist.set_visible(False)
-        self._tool_art[number] = artists
-        return artists
 
     def _start_glide(self, glide_ms):
         """Mark the incoming move before asking the scene to apply any cuts."""

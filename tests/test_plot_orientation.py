@@ -364,6 +364,28 @@ class PlotViewTests(unittest.TestCase):
 
         self.assertEqual(self.drawn_with(widget, 'insert'), [])
 
+    def test_a_tool_change_without_motion_updates_the_tool_in_both_directions(self):
+        widget = self.tooled("T0101\nG00 X40. Z1.\nT0505\nM00\nG01 Z-4.")
+        widget.set_live_max_line(1)
+        self.assertTrue(self.drawn_with(widget, 'insert'))
+        widget.set_live_max_line(2)
+        self.assertTrue(self.drawn_with(widget, 'insert'))
+        for line in (3, 4):
+            widget.set_live_max_line(line)
+            self.assertTrue(self.drawn_with(widget, 'drill'))
+            self.assertFalse(self.drawn_with(widget, 'insert'))
+            self.assertEqual(widget._tool_point(), (40., 1.))
+        widget.set_live_max_line(2)
+        self.assertTrue(self.drawn_with(widget, 'insert'))
+        self.assertFalse(self.drawn_with(widget, 'drill'))
+
+    def test_unknown_tool_clears_the_previous_insert_without_a_move(self):
+        widget = self.tooled("T0101\nG00 X40. Z1.\nT9901")
+        widget.set_live_max_line(2)
+        widget.set_live_max_line(3)
+        self.assertFalse(self.drawn_with(widget, 'insert'))
+        self.assertFalse(self.drawn_with(widget, 'holder'))
+
     def test_a_drill_is_drawn_as_a_drill(self):
         widget = self.tooled("T0505\nG00 X0. Z2.\nG01 Z-20. F0.1\nG00 Z2.")
 

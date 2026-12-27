@@ -15,6 +15,8 @@ class ToolChangeIndexTests(unittest.TestCase):
         path = Toolpath(tool_changes=(ToolChange(12, 1, (0., 0.)),
                                       ToolChange(3, 5, (0., 0.))))
         tools = PlaybackIndex(path).tools
+        self.assertIsNone(tools.change_at(2))
+        self.assertEqual(tools.change_at(4), path.tool_changes[1])
         self.assertEqual([tools.at(line) for line in (1, 3, 11, 12, 25, 4, 0)],
                          [0, 5, 5, 1, 1, 5, 0])
 
