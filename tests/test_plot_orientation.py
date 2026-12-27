@@ -389,6 +389,18 @@ class PlotViewTests(unittest.TestCase):
 
         self.assertEqual(labels, ['T5, T1'])
 
+    def test_data_labels_are_clipped_to_the_axes(self):
+        # Tool-change positions sit outside the cut-framed view; without
+        # clipping, their text floats into the figure margin above the axes.
+        widget = self.plotter("(STOCK D40 L50)\nG00 X100. Z50.\nT0101\n"
+                              "G00 X30. Z2.\nG01 Z-20. F0.2")
+
+        data_texts = [t for t in widget.ax.texts if t.get_transform() == widget.ax.transData]
+        self.assertTrue(data_texts)
+        for label in data_texts:
+            with self.subTest(text=label.get_text().strip()):
+                self.assertTrue(label.get_clip_on())
+
     def test_the_cursor_marker_is_not_the_colour_of_a_collision(self):
         widget = self.plotter(self.PART)
 

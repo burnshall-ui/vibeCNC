@@ -383,7 +383,7 @@ class GCodePlotterWidget(QWidget):
                                                 diameter, gid='stock_view', **blank))
         # At the far end, clear of the rapids that arrive at the front face.
         self.ax.text(z_back, diameter, f" STOCK Ø{diameter:g} × {stock.length:g}",
-                     ha='left', va='bottom', color=LABEL, fontsize=7)
+                     ha='left', va='bottom', color=LABEL, fontsize=7, clip_on=True)
 
     def _stock_shapes(self, model) -> dict:
         """What the section and the view are drawn from, for this state of the stock.
@@ -486,8 +486,10 @@ class GCodePlotterWidget(QWidget):
         for (z, x), tools in at_position.items():
             label = ", ".join(f"T{t}" for t in dict.fromkeys(tools))
             artists += self.ax.plot(z, x, marker='D', color=MARKER, markersize=5, zorder=3)
+            # Tool-change positions often sit outside the cut-framed view; clip
+            # the label with its marker instead of letting it float in the margin.
             artists.append(self.ax.text(z, x, f"  {label}", color=AXIS_TEXT, fontsize=8,
-                                        va='center'))
+                                        va='center', clip_on=True))
         return artists
 
     @staticmethod
@@ -705,7 +707,7 @@ class GCodePlotterWidget(QWidget):
         artists += self.ax.plot(0, 0, marker=ORIGIN_MARK, markersize=9, color=MARKER,
                                 markeredgewidth=0, zorder=7.1)
         artists.append(self.ax.text(0, 0, '   G54', color=AXIS_TEXT, fontsize=8, va='top',
-                                    zorder=7))
+                                    zorder=7, clip_on=True))
         return artists
 
     def _fit_bounds(self):
