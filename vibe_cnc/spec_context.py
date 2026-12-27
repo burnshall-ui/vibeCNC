@@ -10,7 +10,7 @@ import re
 from typing import Iterable, List, Optional, Sequence
 
 from .diagnostics import Diagnostic, blocking
-from .lint_engine import code_only
+from .fanuc_blocks import code_only
 from .specs import CycleCard, Dialect, Specs, Word
 
 # At most this many cards go into one message.

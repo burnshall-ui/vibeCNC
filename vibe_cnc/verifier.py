@@ -14,7 +14,8 @@ from typing import Iterable, List, Optional, Tuple
 
 from . import spec_context
 from .diagnostics import Diagnostic, blocking, is_lint_clean, weight
-from .lint_engine import code_only, is_snippet
+from .fanuc_blocks import TOOL_WORD, code_only
+from .lint_engine import is_snippet
 
 
 # The turns of a conversation as AIClient.chat takes them. Written out here
@@ -72,7 +73,6 @@ _CYCLE = re.compile(r"(?<![A-Z])G(7[0-6]|9[024])(?!\d)")
 # for the speed limit, "G90" for absolute -- and replacing "G92 S2500" with
 # the G50 S2500 the linter asks for must not count as dropping a thread.
 _TARGET = re.compile(r"(?<![A-Z])[XZUW][-+]?[\d.]")
-_TOOL = re.compile(r"(?<![A-Z])T(\d+)")
 _M_CODE = re.compile(r"(?<![A-Z])M0*(\d+)(?!\d)")
 
 
@@ -115,7 +115,7 @@ def _inventory(code: str) -> Tuple[Counter, dict, Counter]:
         words = code_only(line).upper()
         cycles.update(f"G{number}" for number in _CYCLE.findall(words)
                       if number.startswith("7") or _TARGET.search(words))
-        for digits in _TOOL.findall(words):
+        for digits in TOOL_WORD.findall(words):
             tools.setdefault(int(digits), f"T{digits}")
         m_codes.update(int(number) for number in _M_CODE.findall(words))
     return cycles, tools, m_codes

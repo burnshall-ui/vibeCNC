@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import List
 
 from .arc_geometry import sample_arc
+from .fanuc_blocks import TOOL_WORD, BlockStop, block_stop, code_only, tool_station
 from .ir import Arc, Move, Stock, ToolChange, Toolpath
 from .tool_data import nose_direction_of, nose_offset
 
@@ -38,11 +39,6 @@ FINISHING_CODES = frozenset({70})
 # facing (G94). Modal in group 01 like G00-G03: a following block with only
 # an X (or for G94 a Z) runs the cycle again, and G00-G03 cancel it.
 BOX_CYCLE_CODES = frozenset({90, 92, 94})
-
-# What ends the program: M30, M02, and M99 at the end of a subprogram. Also
-# written M030 or run together as N100M30; not M300 or M20. The control never
-# runs a block after it.
-PROGRAM_END = re.compile(r'(?<![A-Z])M0*(30|2|99)(?!\d)', re.IGNORECASE)
 
 # The multi-pass threading cycle. G92 cuts one pass per block and leaves the
 # depth schedule to the program; G76 takes the whole thread from two blocks and
@@ -110,6 +106,7 @@ class GCodeParser:
         # None when the code never ends -- a snippet, or a program that lost
         # its M30.
         self.program_end = None
+        self.stops: dict[int, BlockStop] = {}
         # G76: what its first block sets holds until the next first block.
         self.thread_finishes = 1      # m: passes at full depth after the roughing
         self.thread_runout = 0        # r: 45-degree run-out, in tenths of the lead
@@ -186,11 +183,15 @@ class GCodeParser:
         for line_num, line in enumerate(lines, 1):
             if line_num in self._skip:
                 continue
-            self._parse_line(line, line_num)
+            block = code_only(line).strip()
+            self._parse_line(block, line_num)
             self.modal[line_num] = self._modal()
-            end = PROGRAM_END.search(self._code_of(line))
-            if end:
-                code = f"M{int(end.group(1)):02d}"
+            stop = block_stop(block)
+            if stop is None:
+                continue
+            self.stops[line_num] = stop
+            if stop.kind == "end":
+                code = stop.code
                 self.program_end = {'line': line_num, 'code': code, 'x': self.x, 'z': self.z}
                 self._warn_code_after_end(lines, line_num, code)
                 break
@@ -210,11 +211,6 @@ class GCodeParser:
         match = re.search(rf'{letter}([-+]?\d*\.?\d+)', line, re.IGNORECASE)
         return float(match.group(1)) if match else None
 
-    @staticmethod
-    def _code_of(line: str) -> str:
-        """One block without its comments: parentheses, and everything after ';'."""
-        return re.sub(r';.*', '', re.sub(r'\(.*?\)', '', line)).strip()
-
     def _warn_code_after_end(self, lines, end_line, code):
         """The first block after the program end, if there is one.
 
@@ -224,7 +220,7 @@ class GCodeParser:
         tape end '%' closes the file: nothing after it is read at all.
         """
         for line_num in range(end_line + 1, len(lines) + 1):
-            text = self._code_of(lines[line_num - 1])
+            text = code_only(lines[line_num - 1]).strip()
             if text.startswith('%'):
                 return
             if text:
@@ -252,10 +248,7 @@ class GCodeParser:
             self.warnings.append(warning)
 
     def _parse_line(self, line: str, line_num: int):
-        """Parses a single G-code line"""
-        # Remove comments
-        line = re.sub(r'\(.*?\)', '', line)
-        line = re.sub(r';.*', '', line).strip()
+        """Parse one block with its comments and surrounding spaces removed."""
         if not line or line.startswith('%'):
             return
 
@@ -316,9 +309,9 @@ class GCodeParser:
                     self._read_pattern_cycle(line, line_num)
 
         # Tool changes
-        t_match = re.search(r'T(\d+)', line, re.IGNORECASE)
+        t_match = TOOL_WORD.search(line)
         if t_match:
-            self.tool = int(t_match.group(1)) // 100  # T0101 -> T1
+            self.tool = tool_station(t_match.group(1))
             self._tool_changes.append(ToolChange(line_num, self.tool, (self.x, self.z)))
             # Load corner radius from cached tools
             tool_info = self.tool_items.get(self.tool, {})
@@ -852,7 +845,7 @@ class GCodeParser:
         points = []
         for offset in range(start_line, end_line + 1):
             seen = len(reader._moves)
-            reader._parse_line(self._lines[offset - 1], offset)
+            reader._parse_line(code_only(self._lines[offset - 1]).strip(), offset)
             for arc in reader._moves[seen:]:
                 if isinstance(arc, Arc):
                     points.extend(reader._sample_arc(arc)[1:])
@@ -889,7 +882,7 @@ class GCodeParser:
           switched on before the cycle and off after the contour;
         - the N numbers P and Q name occur once in the program.
         """
-        first = self._code_of(self._lines[start_line - 1])
+        first = code_only(self._lines[start_line - 1]).strip()
         if code in (71, 72, 73) and not self._RAPID_OR_LINEAR.search(first):
             self._warn(start_line, 'CONTOUR_FIRST_BLOCK',
                        f'G{code}: the first contour block N{first_block} has no G00 or G01 of '
@@ -902,7 +895,7 @@ class GCodeParser:
                            f'G{code}: the first contour block N{first_block} does not move '
                            f'{axis} — the control stops with alarm PS0325')
         for offset in range(start_line, end_line + 1):
-            if self._COMPENSATION.search(self._code_of(self._lines[offset - 1])):
+            if self._COMPENSATION.search(code_only(self._lines[offset - 1])):
                 self._warn(offset, 'CONTOUR_COMPENSATION',
                            f'G40, G41 or G42 between P{first_block} and Q{last_block} — the '
                            'control stops with alarm PS0325; switch compensation on before '

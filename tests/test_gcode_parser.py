@@ -616,6 +616,14 @@ class GCodeParserProgramEndTests(unittest.TestCase):
     """The control stops at M30; the parser drew what followed, and a move
     behind M30 was reported as a chuck collision."""
 
+    def test_only_executable_pause_words_reach_playback(self):
+        parser = GCodeParser()
+        parser.parse("(M00) ; M01\nM010\nN30M1\nm000\nM030\nM01")
+        self.assertEqual({line: (stop.kind, stop.code) for line, stop in parser.stops.items()},
+                         {3: ("optional", "M01"), 4: ("pause", "M00"), 5: ("end", "M30")})
+        parser.parse("G00 X40.")
+        self.assertFalse(parser.stops)
+
     def test_nothing_after_m30_is_drawn(self):
         parser = GCodeParser(chuck_z=-100.0)
         paths = paths_of(parser, "G00 X40. Z5.\nM30\nG01 X20. Z-150. F0.2")

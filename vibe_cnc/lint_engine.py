@@ -2,27 +2,9 @@ import re
 from typing import List, Optional
 
 from .diagnostics import ERROR, INFO, WARNING, Diagnostic, Severity
-from .gcode_parser import PROGRAM_END
+from .fanuc_blocks import PROGRAM_END, TOOL_WORD, code_only, tool_station, word
 from .ir import Arc, Move
 from .specs import load_specs
-
-
-def word(text: str):
-    """A code word as the control reads it: G96 also as G096, and run
-    together with its neighbours as in N10G96S180M03; not G960, and not the
-    96 of X96. The word boundaries these rules used before missed the
-    run-together form: a digit and a letter are both word characters, so
-    there is no boundary between them."""
-    match = re.fullmatch(r'([A-Z])0*(\d+)', text.strip(), re.IGNORECASE)
-    if match is None:
-        return re.compile(rf'(?<![A-Z]){re.escape(text.strip())}(?!\d)', re.IGNORECASE)
-    letter, number = match.groups()
-    return re.compile(rf'(?<![A-Z]){letter}0*{int(number)}(?!\d)', re.IGNORECASE)
-
-
-def code_only(line: str) -> str:
-    """One line without its comments: parentheses, and everything after ';'."""
-    return re.sub(r';.*', '', re.sub(r'\(.*?\)', '', line))
 
 
 def is_snippet(code: str) -> bool:
@@ -207,10 +189,10 @@ class LintEngine:
         for i, ln in enumerate(lines):
             code_ln = self._strip_comments(ln)
             # Tool change
-            m_t = self._T_WORD.search(code_ln)
+            m_t = TOOL_WORD.search(code_ln)
             if m_t:
                 try:
-                    current_tool = int(m_t.group(1)) // 100
+                    current_tool = tool_station(m_t.group(1))
                 except Exception:
                     current_tool = None
                 if comp_active:
@@ -321,7 +303,7 @@ class LintEngine:
 
     @staticmethod
     def _strip_comments(line: str) -> str:
-        return re.sub(r';.*', '', re.sub(r'\(.*?\)', '', line)).strip()
+        return code_only(line).strip()
 
     @staticmethod
     def _has_word(haystack: str, token: str) -> bool:
@@ -341,7 +323,6 @@ class LintEngine:
     _NO_COMP_CYCLE = re.compile(r'(?<![A-Z])G(7[4-6])(?!\d)', re.IGNORECASE)
     _G28_G30 = re.compile(r'(?<![A-Z])G0*(?:28|30)(?!\d)', re.IGNORECASE)
     _S_WORD = re.compile(r'(?<![A-Z])S\d', re.IGNORECASE)
-    _T_WORD = re.compile(r'(?<![A-Z])T(\d+)', re.IGNORECASE)
     _XZ_WORD = re.compile(r'(?<![A-Z])[XZ][-+]?[\d.]', re.IGNORECASE)
 
     # Spindle on (M03, M04) and off (M05); not M30, M40 or M50.
@@ -416,9 +397,9 @@ class LintEngine:
         tool = None
         for i, ln in enumerate(lines):
             code = self._strip_comments(ln)
-            called = self._T_WORD.search(code)
+            called = TOOL_WORD.search(code)
             if called:
-                tool = int(called.group(1)) // 100
+                tool = tool_station(called.group(1))
             cycle = self._CYCLE_BLOCK.search(code)
             if cycle is None or cycle.group(1) not in ("74", "75"):
                 continue
@@ -630,7 +611,7 @@ class LintEngine:
             last_move = max((move.line for move in moves), default=0)
             if self._returned_home(lines, last_move, change.line - 1):
                 continue
-            called = self._T_WORD.search(self._strip_comments(lines[change.line - 1]))
+            called = TOOL_WORD.search(self._strip_comments(lines[change.line - 1]))
             word = called.group(0).upper() if called else f"T{change.tool:02d}"
             moving = any(move.line == change.line for move in toolpath.moves)
             also = (" The same block moves the tool, and the turret may index before that "
