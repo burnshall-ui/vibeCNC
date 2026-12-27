@@ -20,132 +20,139 @@ system A), with a rule-based checker and optional AI review and generation.
 
 ## Features
 
-- **Editor**: syntax highlighting, line numbers, find and replace,
-  autocomplete, tool and macro libraries with their own editors.
-- **Simulation**: the toolpath drawn to scale and played back block by block,
-  with CYCLE START, FEED HOLD, SINGLE BLOCK and OPT STOP. The tool -- insert
-  and holder at their real size, or the drill -- travels along each move,
-  and the stock is cut as it goes, shown as a half section: hatched above the
-  centre line, the turned part below it. Moves ahead are drawn faint, the
-  move being made in yellow. Moves into the chuck are reported.
-- **Position display and timeline**: above the simulation X and Z, the tool,
-  spindle speed and feed (under G96 the speed at the tool's diameter) and the
-  modal codes in force; below it the program as a band to jump around in,
-  with playback at 0.5× to 5×.
-- **Layout**: the program and the simulation side by side, each the full
-  height of the window; the tool and macro libraries and the assist share a
-  panel under the simulation that folds away (Ctrl+J).
-- **Cycles**: G70–G76 and the one-block cycles G90, G92 and G94 are expanded
-  into the moves they make. G32 threading and G41/G42 nose radius
-  compensation are drawn as well.
-- **Linter**: header, units and work offset; G50 before G96; spindle start;
-  retract before M30 and before a tool change; decimal points and value
-  ranges in cycle words; the contour rules of G70–G73; the step of G74/G75
-  against the grooving blade's width; protected M-codes.
-  Every finding has a severity and a stable rule id, and most a suggested fix.
-- **AI, optional**: reviews the program in the editor against the shop rules,
-  or writes G-code from a request. A generated draft is linted and the
-  findings are sent back for correction, up to three times. Works with Claude,
-  Ollama or any OpenAI-compatible server.
+- **Editor** with syntax highlighting, find and replace, autocomplete and
+  editable tool and macro libraries.
+- **2D simulation** with a scaled toolpath, tool outlines and block-by-block
+  playback. Upcoming moves appear faint and the active move is yellow.
+  Each completed cut updates the hatched section above the centre line
+  and the turned surface below it.
+- **Position display and timeline** showing X and Z, active tool, spindle
+  speed, feed and modal codes. Seek within a cycle or play at 0.5×, 1×, 2×
+  or 5× speed.
+- **FANUC cycles** G70–G76, G90, G92 and G94, plus G32 threading and
+  G41/G42 tool nose radius compensation.
+- **Local lint** for header codes, units, work offset, spindle limits,
+  retraction, cycle words, contours, protected M-codes and chuck collisions.
+  Findings include a severity, a rule ID and, where available, a suggested fix.
+- **Optional AI** for program review and code generation. Generated drafts
+  go through local lint and up to three rounds of correction.
 
-Nothing the AI writes goes into the editor by itself. *Lint clean* means the
-linter finds nothing it knows about, not that the program is right.
+Nothing the AI writes goes into the editor by itself. *Lint clean* means
+there are no errors or warnings. Informational hints may remain.
 
 ## Installation
 
-Requires Python 3.11 or newer.
+Use Python 3.11 or newer. From a terminal, clone the repository and enter it.
 
 ```bash
 git clone https://github.com/burnshall-ui/vibeCNC.git
 cd vibeCNC
-pip install -r requirements.txt
-python3 vibe_cnc.py
 ```
 
-`run.sh` (macOS, Linux) and `run.bat` (Windows) create a virtual
-environment, install the requirements and start the app. On Linux, PyQt6
-needs the Qt system libraries listed in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+Choose one way to start the app from the repository root.
 
-On first start `config.example.yaml` is copied to `config.yaml`, which the
-settings dialog edits.
-
-## AI backends
-
-Editor, simulation and linter work without AI; set `ai.offline: true` to run
-without a backend. Otherwise `ai.mode` selects one:
-
-| `ai.mode` | Backend | API key |
+| Platform | Command | Environment |
 |---|---|---|
-| `claude` | Anthropic API, default model `claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
-| `ollama` | A local or networked Ollama server | none |
-| `openai` | Any OpenAI Chat Completions server: OpenAI, OpenRouter, LM Studio, llama.cpp, vLLM | the variable named in `ai.openai.api_key_env`, if the server needs one |
+| macOS or Linux | `bash run.sh` | Uses an existing `.venv`, otherwise creates or reuses `venv` |
+| Windows | `.\run.bat` | Creates or reuses `venv` with the Python launcher |
 
-**Settings → AI → Test connection** checks the address, the key and the model
-without running the model, so it cannot see a credit balance. Setup and
-pitfalls for each backend: [docs/ai-backends.md](docs/ai-backends.md).
+The scripts install [requirements.txt](requirements.txt) before starting
+the app. For manual installation and a quick check, see
+[CONTRIBUTING.md](CONTRIBUTING.md#setup). The [Linux CI job](.github/workflows/ci.yml)
+lists the system packages used for offscreen Qt tests on Ubuntu.
 
-Whatever is reviewed or generated is sent to that backend. Decide which
-programs may leave the shop.
+The first start creates `config.yaml` from [config.example.yaml](config.example.yaml).
+Settings are saved locally. Existing configurations keep their own values.
 
-## Usage
+## First simulation
 
-1. Open a program (Ctrl+O) or write one. Two simulation fixtures exercise
-   [facing and program stops](tests/fixtures/fanuc_stops.nc) and
-   [two outside diameters](tests/fixtures/fanuc_two_diameters.nc).
-   Both use the FANUC system A profile and assume an external turning tool
-   at T01. They have only been tested in the simulator.
-2. **CYCLE START** (Space) runs the simulation, **FEED HOLD** (F) pauses it,
-   Esc resets. A click on the timeline under the simulation jumps there.
-   M00 pauses every time. M01 pauses when OPT STOP is on. Editing the
-   program or changing the tool library resets playback.
-3. Ctrl+L lints the program. **AI ANALYZE** lints it and asks the model for a
-   review.
-4. Describe what you need in the assist box and press **AI GENERATE**
-   (Ctrl+Enter). Tick *Generate a piece of a program* when the result goes
-   into an existing program: the header, spindle start, retract and M30 are
-   then not checked.
+1. Open [fanuc_stops.nc](tests/fixtures/fanuc_stops.nc) with **Ctrl+O**.
+   The `(STOCK D34 L50 Z0.5)` comment defines a 34 mm diameter blank,
+   50 mm long, with its front face at Z0.5. You can inspect the blank
+   even before adding moves to a new program.
+2. Turn off **SINGLE BLOCK**, turn on **OPT STOP** and press **CYCLE START**.
+   Playback pauses at `N110 M01`. Resume to reach `N120 M00`, which always
+   pauses. **FEED HOLD** pauses manually. **Esc** resets playback.
+3. Try [fanuc_two_diameters.nc](tests/fixtures/fanuc_two_diameters.nc).
+   Click or drag on the timeline to inspect a cut. Click a line or an arc
+   in the plot to jump to its source. Editing the program or changing the
+   tool library resets playback.
+4. Press **Ctrl+L** to lint the whole editor locally.
 
-| Key | Action |
+These fixtures assume an external turning tool at T01 and have only been
+tested in the simulator. The plot uses millimetres, with Z horizontal and
+X shown as diameter. During playback the zero marker follows the active work
+coordinate label. With no label or several labels in the overview it shows
+`X0 Z0`. The simulator does not apply machine work offsets.
+
+## AI assistance
+
+The editor, simulation and linter work without a backend. The template selects
+Ollama. Use **Settings → AI → Offline Mode** to disable analysis and generation
+requests. See [AI backends](docs/ai-backends.md) for Claude, Ollama and
+OpenAI-compatible servers, including connection tests and key handling.
+
+- **AI ANALYZE** lints the entire editor locally. The backend receives the
+  selection, or the start of the program up to 8,000 characters on complete
+  lines, along with the tool table, [shop rules](policies.md) and control
+  reference. Check which data may leave your shop.
+- **AI GENERATE** uses the request in the assist box. An empty box sends
+  a built-in G71 example request. Tick *Generate a piece of a program*
+  only for a fragment. This skips whole-program checks such
+  as the header, spindle start and program end. Tool-change clearance and
+  chuck checks still apply.
+
+## Controls
+
+On macOS, use Command for the Ctrl shortcuts shown below.
+
+| Key or gesture | Action |
 |---|---|
 | Space · F · Esc | Cycle start · feed hold · reset |
-| Ctrl+O · Ctrl+S | Open · save |
+| Ctrl+O · Ctrl+S | Open · save locally |
 | Ctrl+L | Lint only |
 | Ctrl+J | Fold or open the tools, macros and assist panel |
-| Right click on the simulation | Menu: half section on or off, fit the view |
-| Double click on the simulation | Fit the view again |
+| Wheel · drag in the plot | Zoom at the pointer · pan |
+| Right click · double click in the plot | Half-section and fit menu · fit the view |
 | Ctrl+F · Ctrl+H | Find · find and replace |
-| Ctrl+Space | Autocomplete: G- and M-codes, tools after `T`, macros after `M98 P`. ↑/↓ to choose, Enter or Tab to insert, Esc to close |
-| Enter · Ctrl+Enter | In the assist box: analyse · generate |
+| Ctrl+Space | Suggest G/M codes, tools after `T` and macros after `M98 P` or `G65 P`. Use ↑/↓ to choose, Enter or Tab to insert, Esc to close |
+| Enter · Ctrl+Enter in the assist box | Analyse the editor · generate from the request |
 | Ctrl++ · Ctrl+- | Larger · smaller text |
-| F5 | Open the program in CAMotics (optional, 3D) |
-| Ctrl+Shift+S | Save, lint and copy to the simulation share (`paths.sim_share`) |
+| F5 | Lint and open the program in CAMotics (optional, 3D) |
+| Ctrl+Shift+S | Lint and write the editor contents to the simulation share (`paths.sim_share`), even with findings. Use Ctrl+S separately to save the local file |
 
 ## Configuration
 
-[`config.example.yaml`](config.example.yaml) documents every setting. For a
-machine, these matter most:
+Check these settings in `config.yaml` against your setup.
 
-- `machine.chuck_z_limit` and `machine.chuck_diameter`: where the chuck is.
-  Measure the diameter; while it is unset, every diameter behind the chuck
-  face counts as a collision.
-- `policies`: the header codes, units and work offset the linter expects, and
-  the M-codes that must never be commented out.
-- [`tools/tools.json`](tools/tools.json): the tool library. The simulation
-  uses the tool number to look up its geometry. The tool editor stores the
-  last two digits of the T word in `offset`. For example, tool 5 with offset 12
-  inserts `T0512` from the table or autocomplete. Older records default to 01.
-  Check the offset against your control. Double-clicking inserts only the T
-  word. Choose speed and feed separately for the operation.
-  The simulation draws a tool from its ISO codes: the holder in `holder` (ISO 5608, e.g.
-  `PCLNR2525`) and the insert at the start of `name` (ISO 1832, e.g.
-  `CNMG1204...`); a drill from its `d_mm`; a grooving or parting tool from
-  its `width_mm`, as a blade set on its corner towards the chuck, without a
-  tip number; a single-point threading tool (`thread_ext` / `thread_int`)
-  from its laydown insert and holder codes (e.g. `LT16ERAG60` in
-  `LSASR2525M16`). A tool without them is drawn as a ring. Nose radius
-  compensation reads `insert_radius_mm` and
-  `nose_direction`, the Fanuc tip number:
+- `machine.control` selects the spec folder. The only supported value is
+  `fanuc_0i_tf` (FANUC system A).
+- `machine.chuck_z_limit` locates the chuck face. Use the measured outside
+  diameter over the jaws for `machine.chuck_diameter`. While it is unset,
+  every diameter behind the face counts as blocked.
+- `policies` sets the expected header codes, units, work offset and protected
+  M-codes. The AI reviewer reads [policies.md](policies.md). The linter reads
+  configuration, cycle cards and Python rules. Editing the Markdown alone
+  leaves lint results unchanged.
+
+### Tools and offsets
+
+[tools/tools.json](tools/tools.json) supplies the simulation geometry.
+The last two digits in a tool call are the offset. Tool 5 with offset 12
+inserts `T0512` from the table or autocomplete. Older records default to 01.
+Check the offset against your control. Double-clicking inserts only the T
+word. Choose speed and feed separately for the operation.
+
+| Tool | Fields used to draw it |
+|---|---|
+| Turning | ISO holder code in `holder` and insert code at the start of `name`, e.g. `PCLNR2525` and `CNMG1204...` |
+| Drill | Diameter in `d_mm` |
+| Grooving or parting blade | `width_mm` and a corner reference without a tip number |
+| Threading | Laydown insert and holder codes, e.g. `LT16ERAG60` and `LSASR2525M16` |
+
+Nose radius compensation uses `insert_radius_mm` and the FANUC tip number
+`nose_direction`. The table follows the simulator's
+[tool-post orientation](vibe_cnc/tool_data.py).
 
 | Tip | Programmed point relative to the radius centre | Typical tool |
 |---|---|---|
@@ -153,64 +160,40 @@ machine, these matter most:
 | 5 · 6 · 7 · 8 | −X · −Z · +X · +Z | facing and grooving |
 | 0 · 9 | on the centre | probe, or no compensation wanted |
 
-Fanuc prints this figure twice, mirrored in X for the two tool post
-positions. The table above matches this shop's machine; if yours is the other
-way round, mirror `NOSE_OFFSETS` in `vibe_cnc/tool_data.py` rather than
-renumbering the tools. Without a `nose_direction` the simulation assumes 0 and
-says so.
-
-The shop rules sent with every review are in [`policies.md`](policies.md).
+Tool-post orientation can differ between machines. Check the convention
+against your control. When compensation needs a missing or invalid tip
+direction, the simulator falls back to the centre and warns. An explicit
+zero is valid.
 
 ## The control model
 
-What the simulator knows about the control is data, in
-[`specs/fanuc_0i_tf/`](specs/fanuc_0i_tf): `dialect.toml` lists the G- and
-M-codes of G-code system A, and one card per cycle G70–G76 gives its blocks,
-words, units, where a decimal point is forbidden, value ranges and what the
-simulator assumes about the cycle. The linter checks against the cards, the AI
-is shown them, and autocomplete reads the dialect.
+The [FANUC profile](specs/fanuc_0i_tf/) supplies code descriptions for
+autocomplete and cycle cards for lint and AI prompts. The cards cite the
+FANUC Series 0i-MODEL F lathe manual (B-64604EN-1/01, section 4.2).
+They remain `verified = false` pending checks on the actual 0i-TF Plus.
 
-The cards were checked against the FANUC Series 0i-MODEL F operator's manual
-for the lathe system (B-64604EN-1/01, section 4.2), and each assumption names
-the section that supports it. None of it has been confirmed on a 0i-TF Plus
-yet, so every card says `verified = false`. Known simplifications:
+### Simulation limits
 
-- G76 is drawn feeding straight in; the control feeds along one flank.
-- The relief at the bottom of G74/G75 is not drawn.
-- G73 spaces its passes evenly between the first and the last; the manual
-  does not say how.
-- Inch input (G20) is not supported.
-- The material removed takes each tool's body from its tip number, and the
-  clearance behind the tip from its holder and insert codes (5° for a CNMG
-  in a 95° holder). Without the codes the body is a square shoulder behind
-  the tip, so a move running down towards the chuck shows a gouge sooner
-  than a real insert would cut one. Drills bore their `d_mm` with a 118°
-  point. A grooving or parting tool with a `width_mm` cuts that wide from
-  its corner towards the chuck; moving along the axis alone, a face groove
-  or turning sideways, it removes nothing, as does one without a width or
-  set by a tip number (a form insert). Thread tools and thread passes remove
-  nothing.
-- The position display shows speeds and feeds as the control would command
-  them, not as measured, and no cycle time: rapid rates are not known, and
-  G70 runs at the feeds of its contour blocks, which are not tracked per
-  move.
+- Only metric input is supported. Work coordinate labels do not translate
+  the toolpath into machine coordinates.
+- G76 uses straight infeed. G74/G75 bottom relief is omitted. G73 spaces
+  passes evenly.
+- The chuck check uses the configured chuck boundary. It does not check
+  rapid moves against remaining stock or model turret swing clearance.
+- The material model estimates insert clearance from the tool codes and
+  uses a square shoulder when those details are unavailable. Drills use a
+  118° point. Radial blades cut their specified width towards the chuck.
+  Axial blade travel, blades without a width, form inserts set by tip number,
+  thread tools and thread passes leave the displayed stock unchanged.
+- The readout shows commanded values. Playback speed is illustrative.
+  Effective feed for each cycle move and machine rapid rates are unavailable,
+  so the timeline cannot predict machining time.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the two test suites and the
-conventions, and [docs/PLAN.md](docs/PLAN.md) for the architecture and what
-comes next. [`evals/`](evals) measures how well a model reviews and generates
-programs: [docs/evals.md](docs/evals.md).
-
-```
-vibe_cnc.py           main window
-vibe_cnc/             parser, linter, specs, verifier, AI client, plotter, UI
-specs/fanuc_0i_tf/    dialect and cycle cards (TOML)
-tools/                tool and macro libraries (JSON)
-evals/                model evaluations
-tests/                unit tests; fixtures/reference.nc exercises every parser branch
-policies.md           shop rules for the linter and the AI
-```
+- [Contributing and testing](CONTRIBUTING.md)
+- [Architecture and plans for additional controls](docs/PLAN.md)
+- [Review and generation evals](docs/evals.md)
 
 ## License
 

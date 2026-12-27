@@ -1,73 +1,94 @@
-# Evals
+# Review and generation evals
 
-Two scripts in `evals/` measure how a model does on this application's own
-tasks. Without `--run` they send nothing and only list what they would ask.
-Every answer is saved to `_tmp/` (not under version control) as it arrives,
-so a run that stops halfway keeps what it has, and saved answers can be
-scored again without paying for them twice.
+Use the [development environment](../CONTRIBUTING.md#setup) and run these
+commands from the repository root. The command-line tools use
+`config.yaml`, creating it from [the template](../config.example.yaml) if
+needed. The unit tests for the eval logic run without the AI client.
 
-Single runs vary from case to case: compare with `--repeat 3` or more, and
-read the saved answers before trusting a number.
-
-## Review eval
-
-Does a model find the faults the linter knows about?
-
-`evals/review_eval.py` puts one known fault into a copy of a program (G40
-taken out of the header, the G50 before G96 removed, no retract before M30,
-F0 on a G71, a decimal point in P or Q, and so on) and sends exactly what
-**AI ANALYZE** sends. It then checks whether the answer names the fault at the
-right block. The linter is the ground truth: a fault is used only where the
-linter reports it on the copy. Each program is also sent once unchanged, to
-see how much a model reports on a program the linter finds clean.
+## Preview without sending anything
 
 ```bash
-python3 -m evals.review_eval                     # list the cases, send nothing
-python3 -m evals.review_eval --run --repeat 3    # ask the model config.yaml names
-python3 -m evals.review_eval --run --model claude-haiku-5-5
-python3 -m evals.review_eval --run --no-cards    # without the cycle cards in the prompt
-python3 -m evals.review_eval --rescore _tmp/review_eval/<file>.jsonl
+python -m evals.review_eval programs/O0001_DEMO.nc
+python -m evals.generate_eval
+python -m evals.generate_eval --tasks thread_m20 --show-prompt
 ```
 
-It reads `programs/*.nc` unless files are given;
-`tests/fixtures/reference.nc` adds compensation and arcs outside a cycle.
-The scoring looks for the block's N number or line number and a word for the
-fault in the same item of the answer. It is a heuristic.
+With the shipped settings and libraries, the demo gives one original case
+and three mutations. The generation preview lists eight tasks. Use
+`--help` for fault and task names. `--show-prompt` prints the first user
+message locally, which can include program text and tool data.
 
-## Generate eval
+> [!WARNING]
+> **`--run` contacts the configured backend and can incur charges, even if
+> the desktop app has `ai.offline: true`.** Without explicit filenames the
+> review script reads every `programs/*.nc` file, including ignored local
+> programs. Review prompts include the tool library and [shop rules](../policies.md).
+> Check the files, destination and planned call count before adding `--run`.
 
-How often does **AI GENERATE** end lint clean?
+## Review
 
-`evals/generate_eval.py` sends a fixed list of requests (threads, G71/G70,
-grooving, peck drilling, whole programs, in English and German) through the
-same draft–lint–correct loop the app runs. It counts how often the first
-draft was lint clean, how often the result is, how many corrections it took
-and how often the delete guard rejected one.
+[review_eval.py](../evals/review_eval.py) uses the same prompt builder and
+whole-line truncation as **AI ANALYZE** with no selection. It includes the
+original program as a baseline, even if it already has findings. It then
+tries one fault at a time on copies. A mutation must add a lint finding
+and the changed lines must fit in the text sent for review.
 
 ```bash
-python3 -m evals.generate_eval                   # list the tasks, send nothing
-python3 -m evals.generate_eval --run --repeat 3
-python3 -m evals.generate_eval --run --no-cards
-python3 -m evals.generate_eval --summarize _tmp/generate_eval/<file>.jsonl
+python -m evals.review_eval programs/O0001_DEMO.nc --faults header_g40,css_g50 --no-clean
+python -m evals.review_eval tests/fixtures/reference.nc --show-prompt
 ```
 
-It measures lint cleanliness, not whether the code does what was asked: a
-program that cuts the wrong diameter can be lint clean.
+The scorer looks for the relevant line or block and fault wording in the
+same item. It can miss a good answer or credit a weak one. Inspect saved
+answers alongside the scores.
 
-## Known limits
+## Generation
 
-- The generate tasks ask for the same parts as the examples in the cycle
-  cards (G71, G72, G73, G75, G76). With the cards in the prompt a model can
-  copy the answer, so the eval says nothing about new parts until the tasks
-  are changed.
-- One model has been measured so far (`tencent/hy4-flash` via OpenRouter,
-  2026-11-21). For it, first drafts were lint clean 18 times in 24 with and
-  without the cards, and reviews found 74 and 76 of 84 faults: no measurable
-  difference. See [PLAN.md](PLAN.md), step C.
-- Since the retract rule judges against the part's face, taking the retract
-  out of a program that ends at a cycle's start point in front of the face is
-  no fault any more, and the eval leaves those copies out: the sample programs
-  give 25 fault cases, not 28: `no_retract` in O0004, which ends beside the
-  part, and in the demo O0001, which ends on its face without the retract it
-  got on 2026-11-21. Results counted out of 28 per run do not compare with
-  later ones.
+[generate_eval.py](../evals/generate_eval.py) uses the app's
+[draft and correction loop](../vibe_cnc/verifier.py) on English and German
+requests for whole programs and snippets. Each task can make one draft call
+and up to three correction calls. The summary counts clean drafts, clean
+results, corrections and rejected attempts. A result can pass lint while
+cutting the wrong diameter.
+
+## Live comparisons and saved results
+
+Choose a [backend and model](ai-backends.md) first. Use the same programs,
+tasks, settings and model on both sides of a comparison. Preview the same
+command without `--run` first. These examples send requests.
+
+```bash
+python -m evals.review_eval programs/O0001_DEMO.nc --run --repeat 3
+python -m evals.generate_eval --tasks thread_m20 --run --repeat 3
+```
+
+- `--mode` and `--model` override the configured choices for one invocation.
+- `--no-cards` omits the cycle cards and dialect sheet from prompts. The
+  linter still uses the configured specs. Use separate files for each run.
+- `--keep-going` continues after a failed request. Give `--out` a path with
+  a directory, such as `_tmp/review_eval/trial.jsonl`. It appends to that
+  file. By default, each completed review case or generation task is
+  saved under `_tmp/review_eval/` or `_tmp/generate_eval/`. These directories
+  are ignored by Git. Saved records may contain sensitive program data.
+
+Replace `run.jsonl` with a saved filename. Both commands work offline.
+
+```bash
+python -m evals.review_eval --rescore _tmp/review_eval/run.jsonl
+python -m evals.generate_eval --summarize _tmp/generate_eval/run.jsonl
+```
+
+## Interpreting earlier results
+
+On 2026-11-21, three repeats with `tencent/hy4-flash` via OpenRouter found
+74 of 84 injected faults with cards and 76 of 84 without. First drafts
+passed lint in 18 of 24 cases in both runs. The small-radius arc was missed
+in both conditions. This comparison showed no measurable benefit for that
+model and task set.
+
+Those runs used a larger local program set. The change to face-based
+retract checks subsequently reduced eligible mutations from 28 to 25 per
+repeat on that set. A fresh checkout ships only [O0001_DEMO.nc](../programs/O0001_DEMO.nc)
+under `programs/`. Compare counts only for matching case lists.
+Several generation tasks also resemble the cycle-card examples. A model
+can reuse those examples, which limits conclusions about unfamiliar parts.

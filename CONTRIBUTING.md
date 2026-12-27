@@ -2,27 +2,60 @@
 
 Code, comments, commit messages and documentation are in English.
 
-This tool simulates. G-code it generates or edits must be verified by a
-person before it reaches a machine; the lint rules and the collision check
-are heuristics, not proof. Changes should keep that visible: nothing the
-program produces says "verified".
+Read the [simulation warning](README.md) before working with programs.
+A person must verify every generated or edited program before machine use.
+Keep that distinction visible in the UI and documentation.
 
 ## Setup
 
+Start in the repository root with Python 3.11 or newer. CI uses Python 3.12.
+If you already used a [launcher](README.md#installation), activate the
+environment it created. Otherwise create one as follows.
+
+### macOS and Linux
+
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-pip install ruff
+source .venv/bin/activate
 ```
+
+### Windows PowerShell
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+### Install and start
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip install ruff
+python vibe_cnc.py
+```
+
+The app creates a local `config.yaml` on first start. Change
+[config.example.yaml](config.example.yaml) only for defaults that should
+ship. The tool and macro editors write to tracked JSON files under
+[tools/](tools/). Check your diff before committing local library changes.
+
+## Quick check without an AI backend
+
+- Follow the [first simulation](README.md#first-simulation) to check loading,
+  stops, playback and lint. No API key, CAMotics or network share is needed.
+- In an unsaved editor buffer, type `G` and press Ctrl+Space. Choose an entry
+  with the arrow keys and insert it with Tab. Reopen the list and dismiss
+  it with Esc.
+- On separate lines try `T`, `M98 P` and `G65 P`. With the shipped libraries
+  expect tool numbers with offsets, `P1000` for M98 and `P9001` for G65.
+  These suggestions follow the current tool and macro libraries.
 
 ## Tests
 
-There are two suites, and the split is deliberate. Everything that decides
-what the operator sees, or whether a move is reported as a collision, runs
-without Qt: the parser, the linter, the spec files, the verifier loop and the
-evals. A missing Qt plugin can then never be mistaken for a fault in that
-logic.
+Run these checks before pushing. The first suite uses the standard library
+alone. Keep simulation decisions, geometry, playback indexing, lint and
+verification importable without Qt. The second command discovers the entire
+suite, including Qt and Matplotlib tests.
 
 ```bash
 # 1. GUI-free: runs on a bare interpreter, nothing installed
@@ -41,47 +74,50 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests
 ruff check --select=F,E9 .
 ```
 
-CI runs the same: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
-lists every test module by name, so a new module has to be added there.
-GUI-free modules go into the `core` job.
+In PowerShell, set `$env:QT_QPA_PLATFORM = "offscreen"` before running
+`python -m unittest discover -s tests`.
 
-The tests for the AI client expect no API key in the environment. If you
-have one set, run the second suite with `env -u OPENAI_API_KEY -u
-OPENROUTER_API_KEY ...`.
+[CI](.github/workflows/ci.yml) lists modules explicitly. Add each new
+module to either `core` or `gui`. Keep the command above in sync with
+`core`. Local discovery can pass while CI silently omits a new module.
+The AI tests use test doubles. Live model comparisons are separate
+[evals](docs/evals.md).
 
-Two kinds of test data have rules of their own:
+## Regression tests
 
-- `tests/fixtures/reference.nc` exercises every branch of the parser. The
-  expected path lengths in `tests/test_reference.py` are worked out by hand
-  from the program text, not recorded from a parser run. Changing them to
-  match new output deletes the test instead of fixing it.
-- Every example in a cycle card must come through the linter without a
-  finding and be drawn by the parser; `tests/test_specs.py` checks it.
+- [reference.nc](tests/fixtures/reference.nc) covers both arc directions,
+  I/K and R, U/W increments, dwell, roughing and compensation. Preserve the
+  hand-calculated lengths in [test_reference.py](tests/test_reference.py).
+  Derive expected values from the fixture, independently of parser output.
+- Test geometry and playback decisions in `test_plot_geometry.py`,
+  `test_arc_geometry.py` or `test_playback.py`. Check actual rendering in
+  `test_plot_orientation.py` and integration in `test_main_panel.py`.
+- For parser changes, check the [analysis and toolpath contracts](docs/PLAN.md#d-program-analysis-and-toolpaths).
+  Preserve source line numbers, skipped contour rows and the order of
+  moves in a cycle.
 
 ## Spec files
 
-`specs/fanuc_0i_tf/` holds what the simulator knows about the control:
-`dialect.toml` and one card per cycle. What a cycle *does* (how G71 becomes
-passes) stays in the parser; what its words are, their units, decimal
-points and ranges is data in the card, and the linter reads it from there.
+[The FANUC profile](specs/fanuc_0i_tf/) contains the dialect and G70–G76
+cycle cards. Put word formats, units and ranges in the cards. Keep cycle
+expansion in Python. Adding a folder alone cannot add controller support.
 
-- Every card says where its content comes from (`[source]`), and every
-  assumption the section of the manual that supports it (`manual = "4.2.7"`),
-  or nothing when the manual does not say.
-- `verified = true` is only for what was confirmed on the machine, with
-  `verified_on` saying when and on which one. The manual alone is not enough.
-- Manuals are copyrighted. Cite section numbers and state facts in your own
-  words; never copy manual text or figures into the repository.
-- A card that is wrong is rejected when it is loaded, with its file and the
-  key, so check `python3 -m unittest tests.test_specs` after editing one.
+- Cite the source and section for each supported assumption. Use your own
+  words and leave copyrighted manuals and figures out of the repository.
+- Keep `verified = false` until a machine check. Record the date and machine
+  in `verified_on` for a verified source.
+- Every example must lint without findings and produce a cut without parser
+  warnings. Check the loader, examples and prompt selection with
+  `python -m unittest tests.test_specs tests.test_spec_context`.
+- Changes to [policies.md](policies.md) change the review prompt. Implement
+  any corresponding automated checks in the linter and test them separately.
 
 ## Commits
 
-[Conventional commits](https://www.conventionalcommits.org/): `feat:`,
-`fix:`, `docs:`, `test:`, `refactor:`, `chore:`, with a scope where it helps
-(`fix(lint): ...`). The body says why, and what was not done or not verified.
-
-Run both suites and the lint gate before pushing.
+Use [Conventional Commits](https://www.conventionalcommits.org/) with
+`feat`, `fix`, `docs`, `test`, `refactor` or `chore`. Add a scope where it helps,
+as in `fix(plot): preserve the cursor position during zoom`. Explain the
+reason and any unverified behaviour in the body.
 
 ## Reporting a problem
 
