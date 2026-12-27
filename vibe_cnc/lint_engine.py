@@ -31,6 +31,7 @@ class LintEngine:
         "CYCLE_NO_PASS": ERROR,
         "CYCLE_NO_DEPTH": ERROR,
         "CYCLE_NO_CONTOUR": ERROR,
+        "CYCLE_REFERENCE_MISSING": ERROR,
         "CYCLE_BLOCKS_MISSING": ERROR,
         "CYCLE_CONTOUR_TURNS_BACK": ERROR,
         # What the manual says the control stops on (B-64604EN-1/01, 4.2):

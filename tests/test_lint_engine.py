@@ -618,6 +618,48 @@ class CardRuleTests(unittest.TestCase):
         self.assertEqual(len(self.found("G75 X26. P1.5 F0.05", "DECIMAL_POINT")), 1)
 
 
+class ContourReferenceTests(unittest.TestCase):
+    def check_missing(self, call, line):
+        from tests.test_stock_model import WELLE
+        code = WELLE.replace(call + " Q230", call)
+        found = rules(LintEngine(make_cfg()).run_all(code), "CYCLE_REFERENCE_MISSING")
+        self.assertEqual([(f.line, f.severity) for f in found], [(line, "ERROR")])
+        self.assertIn("missing Q", found[0].message)
+
+    def test_welle_without_the_end_of_the_roughing_contour(self):
+        self.check_missing("N150 G71 P160", 21)
+
+    def test_welle_without_the_end_of_the_finishing_contour(self):
+        self.check_missing("N240 G70 P160", 31)
+
+    def test_incomplete_calls_are_never_setups(self):
+        from vibe_cnc.gcode_parser import GCodeParser
+        engine = LintEngine(make_cfg())
+        for g in range(70, 74):
+            for given, missing in (("P10", "Q"), ("Q20", "P"), ("", "P and Q")):
+                if not given and g != 70:
+                    continue
+                with self.subTest(g=g, given=given):
+                    call = f"G{g} {given} U2 W1 R3"
+                    found = rules(engine.run_all(call, snippet=True), "CYCLE_")
+                    self.assertEqual([f.rule for f in found], ["CYCLE_REFERENCE_MISSING"])
+                    self.assertIn("missing " + missing, found[0].message)
+                    parser = GCodeParser()
+                    self.assertFalse(parser.parse(call).moves)
+                    self.assertEqual((parser.cycle_depth, parser.cycle_retract), (0, 0))
+                    self.assertIsNone(parser.pattern_passes)
+
+    def test_setups_pairs_and_unknown_labels(self):
+        engine = LintEngine(make_cfg())
+        for g, setup in ((70, ""), (71, "G71 U1 R1"), (72, "G72 W1 R1"),
+                         (73, "G73 U1 W1 R3")):
+            with self.subTest(g=g):
+                code = f"G00 X40 Z2\n{setup}\nG{g} P10 Q20\nN10 G00 X30 Z0\nN20 G01 X35 Z-5"
+                self.assertFalse(rules(engine.run_all(code, snippet=True), "CYCLE_"))
+                bad = engine.run_all(code.replace("Q20", "Q99"), snippet=True)
+                self.assertEqual([f.rule for f in rules(bad, "CYCLE_")], ["CYCLE_BLOCKS_MISSING"])
+
+
 class LintEngineCycleTests(unittest.TestCase):
     """VC-13/VC-15: a cycle that cannot be expanded says why."""
 

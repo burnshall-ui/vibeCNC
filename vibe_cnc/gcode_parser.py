@@ -297,6 +297,14 @@ class GCodeParser:
                 # A cycle call, not a motion mode: the previously active G00/G01
                 # stays in force for the blocks that follow (Fanuc behaviour).
                 self.cycle = f'G{g:02d}'
+                if g in (70, 71, 72, 73):
+                    missing = [a for a in 'PQ' if self._word(line, a) is None]
+                    # Only a block with neither address can set up G71-G73.
+                    if missing and (g == 70 or len(missing) == 1):
+                        self._warn(line_num, 'CYCLE_REFERENCE_MISSING',
+                                   f"G{g} missing {' and '.join(missing)} — no cycle drawn. "
+                                   "The following path is uncertain without a contour range.")
+                        continue
                 if g in ROUGHING_CODES:
                     self._read_roughing_cycle(line, g, line_num)
                 elif g in FINISHING_CODES:
@@ -516,7 +524,7 @@ class GCodeParser:
         first_block = self._word(line, 'P')
         last_block = self._word(line, 'Q')
 
-        if first_block is None or last_block is None:
+        if first_block is None and last_block is None:
             depth = self._word(line, 'U' if code == 71 else 'W')
             if depth is not None:
                 self.cycle_depth = abs(depth)
@@ -544,10 +552,6 @@ class GCodeParser:
         """
         first_block = self._word(line, 'P')
         last_block = self._word(line, 'Q')
-        if first_block is None or last_block is None:
-            # Nothing to run. A control would raise an alarm; there is no
-            # contour to draw.
-            return
 
         found = self._contour_points(int(first_block), int(last_block), line_num, 70)
         if found is None:
@@ -582,7 +586,7 @@ class GCodeParser:
         """The block with P and Q cuts; the other sets relief and passes."""
         first_block = self._word(line, 'P')
         last_block = self._word(line, 'Q')
-        if first_block is None or last_block is None:
+        if first_block is None and last_block is None:
             relief_x = self._word(line, 'U')
             relief_z = self._word(line, 'W')
             passes = self._word(line, 'R')
