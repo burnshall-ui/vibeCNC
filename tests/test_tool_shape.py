@@ -2,9 +2,10 @@
 import math
 import unittest
 
-from vibe_cnc.stock_model import Body, body_for
-from vibe_cnc.tool_shape import (TurningTool, blade_outline, drill_outline, holder_code,
-                                 insert_code, turning_outline, turning_tool)
+from vibe_cnc.stock_model import NO_BODY, Body, body_for
+from vibe_cnc.tool_shape import (ThreadingTool, TurningTool, blade_outline, drill_outline,
+                                 holder_code, insert_code, thread_outline, threading_tool,
+                                 turning_outline, turning_tool)
 
 # T01 and T11 as tools.json has them.
 OD = {"t": 1, "name": "CNMG1204P-S External", "type": "turn_rough",
@@ -133,6 +134,74 @@ class DrillTests(unittest.TestCase):
         self.assertAlmostEqual(outline[1][0], 4.1 / math.tan(math.radians(59)))
         self.assertEqual(outline[1][1], 4.1)
         self.assertEqual(min(dr for _dz, dr in outline), -4.1)
+
+
+class ThreadingToolTests(unittest.TestCase):
+    KENNAMETAL = {
+        "t": 12,
+        "name": "LT16ERAG60 KC5025 External Thread",
+        "type": "thread_ext",
+        "holder": "LSASR2525M16",
+    }
+    WALTER = {
+        "t": 12,
+        "name": "16ER AG55 External",
+        "type": "thread_ext",
+        "holder": "T1011-2525R-TS16-S",
+    }
+    INTERNAL = {
+        "t": 14,
+        "name": "16IR AG60 Internal",
+        "type": "thread_int",
+        "holder": "SIR0020P16",
+    }
+
+    def test_recognises_kennametal_walter_and_iso_threading_designations(self):
+        self.assertEqual(
+            threading_tool(self.KENNAMETAL),
+            ThreadingTool(angle_deg=60.0, edge_mm=16.0, shank_mm=25.0, out=1, back=1),
+        )
+        self.assertEqual(
+            threading_tool(self.WALTER),
+            ThreadingTool(angle_deg=55.0, edge_mm=16.0, shank_mm=25.0, out=1, back=1),
+        )
+        self.assertEqual(
+            threading_tool(self.INTERNAL),
+            ThreadingTool(angle_deg=60.0, edge_mm=16.0, shank_mm=20.0, out=-1, back=1),
+        )
+
+    def test_thread_former_is_not_a_laydown_threading_insert(self):
+        former = {"t": 30, "name": "Thread Former M10x1", "type": "thread_form"}
+        self.assertIsNone(threading_tool(former))
+        self.assertIsNone(threading_tool(OD))
+        self.assertIsNone(threading_tool(None))
+
+    def test_threading_tool_still_removes_no_stock(self):
+        self.assertEqual(body_for(self.KENNAMETAL), NO_BODY)
+
+    def test_external_thread_outline_sits_at_the_tip_with_60_degree_flanks_and_clear_holder(self):
+        outline = thread_outline(threading_tool(self.KENNAMETAL))
+        insert = outline['insert']
+        holder = outline['holder']
+
+        self.assertEqual(insert[0], (0.0, 0.0))
+        # Left and right flanks are symmetric at +/- 30 deg from radial (+r).
+        flank_l, flank_r = insert[1], insert[-1]
+        self.assertAlmostEqual(flank_l[0], -flank_r[0], places=6)
+        self.assertAlmostEqual(flank_l[1], flank_r[1], places=6)
+        half = math.degrees(math.atan2(flank_r[0], flank_r[1]))
+        self.assertAlmostEqual(half, 30.0, places=6)
+        # Holder sits above the tooth and behind Z=0 so it clears a chuck-side shoulder.
+        self.assertGreater(min(dr for _dz, dr in holder), flank_l[1])
+        self.assertGreaterEqual(min(dz for dz, _dr in holder), 0.0)
+
+    def test_internal_threading_bar_lies_inboard_and_runs_along_z(self):
+        outline = thread_outline(threading_tool(self.INTERNAL))
+        self.assertLessEqual(max(dr for _dz, dr in outline['insert']), 1e-9)
+        holder = outline['holder']
+        self.assertLess(max(dr for _dz, dr in holder), 0.0)
+        self.assertGreater(max(dz for dz, _dr in holder) - min(dz for dz, _dr in holder),
+                           max(dr for _dz, dr in holder) - min(dr for _dz, dr in holder))
 
 
 if __name__ == "__main__":

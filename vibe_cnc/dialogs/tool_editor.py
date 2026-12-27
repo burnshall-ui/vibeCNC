@@ -54,7 +54,7 @@ class ToolEditorDialog(QDialog):
         self.type_combo = QComboBox()
         self.type_combo.addItems([
             "turn_rough", "turn_finish", "groove", "drill",
-            "thread_form", "boring", "parting", "other"
+            "thread_ext", "thread_int", "thread_form", "boring", "parting", "other"
         ])
         form.addRow("Type:", self.type_combo)
 

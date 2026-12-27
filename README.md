@@ -141,7 +141,9 @@ machine, these matter most:
   `PCLNR2525`) and the insert at the start of `name` (ISO 1832, e.g.
   `CNMG1204...`); a drill from its `d_mm`; a grooving or parting tool from
   its `width_mm`, as a blade set on its corner towards the chuck, without a
-  tip number. A tool without them is drawn as a ring. Nose radius
+  tip number; a single-point threading tool (`thread_ext` / `thread_int`)
+  from its laydown insert and holder codes (e.g. `LT16ERAG60` in
+  `LSASR2525M16`). A tool without them is drawn as a ring. Nose radius
   compensation reads `insert_radius_mm` and
   `nose_direction`, the Fanuc tip number:
 

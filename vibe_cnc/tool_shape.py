@@ -47,9 +47,17 @@ DEFAULT_EDGE_MM = 12.0
 DEFAULT_SHANK_MM = 20.0
 # A drill's usual point, as stock_model assumes it.
 DRILL_POINT_DEG = 118.0
+# Standard ISO metric/UN thread profile angle and laydown insert edge length.
+DEFAULT_THREAD_ANGLE_DEG = 60.0
+DEFAULT_THREAD_EDGE_MM = 16.0
+THREAD_TURNING_TYPES = ('thread_ext', 'thread_int', 'thread_turn', 'thread')
 
 _HOLDER = re.compile(r'(?:^|[-\s])([CMPSD])([A-Z])([A-Z])([A-Z])([RLN])(\d{2})?(\d{2})?')
 _INSERT = re.compile(r'\b([A-Z])[A-Z]{3}(\d{2})')
+_THREAD_INSERT = re.compile(r'(?:^|[^A-Z0-9])(?:LT|TS)?(11|16|22|27)(E|I)(R|L)', re.IGNORECASE)
+_THREAD_SHANK = re.compile(r'(?:SER|SEL|SIR|SIL|SNR|SNL|LSAS[RL]|LSS[RL]|LSAI[RL]|T\d{4}-)0*(\d{2})',
+                           re.IGNORECASE)
+_THREAD_HOLDER_SIZE = re.compile(r'(?:[-MNPQRSTX]|TS)(11|16|22|27)(?:$|[^0-9])', re.IGNORECASE)
 
 
 def holder_code(text):
@@ -187,6 +195,121 @@ def turning_outline(tool: TurningTool, arc_points=12) -> dict:
         return [(tool.back * dz, tool.out * dr) for dz, dr in points]
 
     hole = (place([middle])[0], 0.2 * length)
+    return {'insert': place(insert), 'holder': place(holder), 'hole': hole}
+
+
+@dataclass(frozen=True)
+class ThreadingTool:
+    """A laydown single-point threading insert in its holder."""
+    angle_deg: float       # included flank angle (60 metric/UN, 55 Whitworth)
+    edge_mm: float         # laydown insert size (11, 16, 22, 27 mm)
+    shank_mm: float        # shank height/width (or boring bar diameter)
+    out: int               # +1 external (OD), -1 internal (ID)
+    back: int              # +1 right-hand (cuts towards chuck), -1 left-hand
+
+
+def threading_tool(tool):
+    """The ThreadingTool of one tools.json record, or None if not single-point threading.
+
+    Recognises ISO (SER/SEL/SIR), Kennametal (LSASR/LSSR/LT16ER...) and Walter
+    (NTS-SER/T1011-...-TS16) designations. Thread formers/taps (thread_form)
+    are not laydown inserts and return None.
+    """
+    if not tool:
+        return None
+    kind = str(tool.get('type') or '').strip().lower()
+    if kind not in THREAD_TURNING_TYPES:
+        return None
+    name = str(tool.get('name') or '')
+    holder = str(tool.get('holder') or '')
+    ins_match = _THREAD_INSERT.search(name)
+
+    # Size (11/16/22/27) from insert designation first, then holder pocket code.
+    size_match = ins_match or _THREAD_HOLDER_SIZE.search(holder)
+    edge = float(size_match.group(1)) if size_match else DEFAULT_THREAD_EDGE_MM
+
+    # Shank height/diameter from holder designation, else default 20 mm.
+    shank_match = _THREAD_SHANK.search(holder)
+    shank = float(shank_match.group(1)) if shank_match else DEFAULT_SHANK_MM
+
+    # Profile angle: 55 deg for Whitworth/BSPT markings, otherwise ISO 60 deg.
+    upper_name = name.upper()
+    angle = 55.0 if re.search(r'(?:AG55|55°?|BSPT|\bG55\b)', upper_name) else DEFAULT_THREAD_ANGLE_DEG
+
+    # External vs internal, right-hand vs left-hand.
+    upper_holder = holder.upper()
+    if kind == 'thread_int':
+        out = -1
+    elif kind == 'thread_ext':
+        out = 1
+    elif ins_match and ins_match.group(2).upper() == 'I':
+        out = -1
+    elif re.search(r'(?:SIR|SIL|SNR|SNL|LSAI)', upper_holder):
+        out = -1
+    else:
+        out = 1
+
+    if ins_match and ins_match.group(3).upper() == 'L':
+        back = -1
+    elif re.search(r'(?:SEL|SIL|SNL|LSASL|LSSL|LSAIL|\d{4}L\b)', upper_holder):
+        back = -1
+    else:
+        back = 1
+
+    return ThreadingTool(angle_deg=angle, edge_mm=edge, shank_mm=shank, out=out, back=back)
+
+
+def thread_outline(tool: ThreadingTool) -> dict:
+    """A laydown threading insert, its clamping screw and its holder, as (dz, dr)
+    polygons relative to the programmed thread tip at (0, 0).
+
+    The V-tooth flanks rise symmetrically at +/- angle/2 from radial so the
+    tooth seats cleanly inside a relief groove, while the triangular body and
+    holder shank sit behind the tip towards +Z (for right-hand tools) to stay
+    clear of a shoulder on the chuck side.
+    """
+    length = tool.edge_mm
+    half = math.radians(tool.angle_deg / 2.0)
+    tooth_r = 0.15 * length
+    tooth_w = tooth_r * math.tan(half)
+
+    tip = (0.0, 0.0)
+    flank_l = (-tooth_w, tooth_r)
+    flank_r = (tooth_w, tooth_r)
+    top_l = (0.10 * length, 0.78 * length)
+    top_r = (0.82 * length, 0.48 * length)
+    insert = [tip, flank_l, top_l, top_r, flank_r]
+
+    middle = ((flank_l[0] + top_l[0] + top_r[0] + flank_r[0]) / 4.0,
+              (flank_l[1] + top_l[1] + top_r[1] + flank_r[1]) / 4.0)
+
+    shank = tool.shank_mm
+    reach = 6.0 * shank
+    head_base = tooth_r + 1.5
+    head_top = top_l[1] + 1.5
+    if tool.out > 0:
+        width = max(shank, top_r[0] + 1.5)
+        holder = [
+            (0.0, head_base),
+            (top_r[0] + 1.0, head_base),
+            (width, head_top),
+            (width, head_top + reach),
+            (0.0, head_top + reach),
+        ]
+    else:
+        bar = 0.8 * shank
+        holder = [
+            (0.0, head_base),
+            (top_r[0] + 1.0, head_base),
+            (top_r[0] + 1.0 + reach, head_base),
+            (top_r[0] + 1.0 + reach, head_base + bar),
+            (0.0, head_base + bar),
+        ]
+
+    def place(points):
+        return [(tool.back * dz, tool.out * dr) for dz, dr in points]
+
+    hole = (place([middle])[0], 0.15 * length)
     return {'insert': place(insert), 'holder': place(holder), 'hole': hole}
 
 

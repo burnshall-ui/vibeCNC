@@ -51,6 +51,19 @@
       "nose_direction": 3
     },
     {
+      "t": 12,
+      "offset": 1,
+      "name": "LT16ERAG60 KC5025 External Thread",
+      "type": "thread_ext",
+      "insert_radius_mm": 0.1,
+      "holder": "LSASR2525M16",
+      "limits": {
+        "vc_max": 140,
+        "ap_max": 0.4,
+        "f_max": 3.0
+      }
+    },
+    {
       "t": 30,
       "name": "Thread Former M10x1",
       "type": "thread_form",

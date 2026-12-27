@@ -24,7 +24,10 @@ from vibe_cnc.arc_geometry import arc_thetas, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
 from vibe_cnc.stock_model import StockPlayback, body_for, tool_at
-from vibe_cnc.tool_shape import blade_outline, drill_outline, turning_outline, turning_tool
+from vibe_cnc.tool_shape import (
+    blade_outline, drill_outline, thread_outline, threading_tool,
+    turning_outline, turning_tool,
+)
 
 # The look: graphite under the part, and Fanuc yellow (`ui.fanuc_yellow` in
 # config.yaml) for the move being made and nothing else, so it stays a signal.
@@ -950,9 +953,10 @@ class GCodePlotterWidget(QWidget):
 
         artists = []
         shape = turning_tool(record)
+        thread = threading_tool(record) if shape is None else None
         body = body_for(record)
-        if shape is not None:
-            outline = turning_outline(shape)
+        if shape is not None or thread is not None:
+            outline = turning_outline(shape) if shape is not None else thread_outline(thread)
             insert = plotted(outline['insert'])
             artists.append(patches.Polygon(plotted(outline['holder']), closed=True,
                                            facecolor=HOLDER_FILL, edgecolor=HOLDER_EDGE,

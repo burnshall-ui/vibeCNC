@@ -275,7 +275,9 @@ class PlotViewTests(unittest.TestCase):
     TOOLED = {1: {"type": "turn_rough", "nose_direction": 2, "holder": "PCLNR2525",
                   "name": "CNMG1204P-S External", "insert_radius_mm": 0.8},
               5: {"type": "drill", "d_mm": 8.2},
-              7: {"type": "groove", "width_mm": 3.0}}
+              7: {"type": "groove", "width_mm": 3.0},
+              12: {"type": "thread_ext", "holder": "LSASR2525M16",
+                   "name": "LT16ERAG60 KC5025 External Thread"}}
 
     def tooled(self, code):
         widget = GCodePlotterWidget(COLORS, chuck_z=-1000.0)
@@ -333,6 +335,21 @@ class PlotViewTests(unittest.TestCase):
         z, x = self.corner(insert)
         self.assertAlmostEqual(z, -10.0, delta=0.01)
         self.assertAlmostEqual(x, 30.0, delta=0.01)
+        self.assertTrue(self.drawn_with(widget, 'holder'))
+
+    def test_a_threading_tool_draws_insert_and_holder_at_the_tip(self):
+        widget = self.tooled(
+            "T1201\nG00 X32. Z5.\nG76 P010060 Q100 R0.\n"
+            "G76 X25.6 Z-19.5 P1200 Q1200 F2."
+        )
+
+        widget.set_live_step(4, 2)  # end of first thread pass at X25.6 Z-19.5
+
+        (insert,) = self.drawn_with(widget, 'insert')
+        z, x = self.corner(insert)
+        self.assertAlmostEqual(x, 25.6, delta=0.02)
+        self.assertLess(z, -19.5)  # left V-flank reaches slightly chuck-side of tip
+        self.assertGreater(z, -21.0)  # stays clear of the Z-21 relief wall
         self.assertTrue(self.drawn_with(widget, 'holder'))
 
     def test_a_tool_whose_codes_say_too_little_is_not_drawn(self):
