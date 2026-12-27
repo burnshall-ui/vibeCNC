@@ -4,10 +4,11 @@
 # without PyQt6 or matplotlib present.
 import re
 import math
-from dataclasses import replace
 from typing import List
 
 from .arc_geometry import sample_arc
+from .collision import first_collision_span, hits_chuck
+from .compensation import ArcTooTight, intersect_corners, left_normal, offset_arc, offset_segment
 from .fanuc_blocks import Block, BlockStop, read_blocks, tool_station
 from .ir import Arc, Move, Stock, ToolChange, Toolpath
 from .tool_data import insert_radius, nose_direction_of, nose_offset
@@ -207,7 +208,7 @@ class GCodeParser:
             self.modal[len(lines) + 1] = self._modal()
 
         # Post-processing: intersect corners (Lookahead Corner Handling)
-        self._intersect_compensated_corners()
+        intersect_corners(self._compensated)
 
         self.toolpath = Toolpath(moves=tuple(self._moves),
                                  compensated=tuple(self._compensated),
@@ -396,10 +397,9 @@ class GCodeParser:
             if self.mode == 'G00':
                 self._record_move('rapid', (self.x, self.z), (new_x, new_z), line_num)
             elif self.mode == 'G01':
-                segment_data = self._record_move('cut', (self.x, self.z),
-                                                 (new_x, new_z), line_num)
+                move = self._record_move('cut', (self.x, self.z), (new_x, new_z), line_num)
                 if self._compensating():
-                    self._add_compensated_segment(segment_data)
+                    self._compensate(move)
             elif self.mode in ['G02', 'G03']:
                 self._add_arc(new_x, new_z, has_center, radius, line_num)
             elif self.mode == 'G32':
@@ -414,17 +414,16 @@ class GCodeParser:
         Returns the segment so callers can hang more off it. Arcs go through
         _add_arc instead: their collision check has to sample the curve.
         """
-        segment = [start, end, line_num]
         if start == end:
             # A cycle that starts where it retracts to produces these; drawing
             # them would put a dot on the plot and a zero-length leg in any
             # length the paths are later summed for.
-            return segment
+            return None
         move = Move(line_num, start, end, kind)
         self._moves.append(move)
         if self._hits_chuck(*start, *end):
             self.collisions.append(move)
-        return segment
+        return move
 
     def _add_arc(self, new_x, new_z, has_center, radius, line_num):
         """Appends one G02/G03 arc, from I/K or from an R word."""
@@ -455,12 +454,12 @@ class GCodeParser:
         arc = Arc(line_num, (self.x, self.z), (new_x, new_z), (cr * 2.0, cz), radius, clockwise)
         self._moves.append(arc)
 
-        hit = self._arc_collision_span(arc)
+        hit = first_collision_span(self._sample_arc(arc), self.chuck_z, self.chuck_diameter)
         if hit is not None:
             self.collisions.append([hit[0], hit[1], line_num])
 
         if self._compensating():
-            self._add_compensated_arc(arc, cr, cz, radius, clockwise, line_num)
+            self._compensate(arc)
 
     # --- Stock ------------------------------------------------------------
 
@@ -1276,76 +1275,15 @@ class GCodeParser:
         """Imaginary tool nose -> centre of the nose radius, in radius space."""
         return nose_offset(self.nose_direction, self.tnr)
 
-    @staticmethod
-    def _left_normal(dr, dz, length) -> tuple:
-        """Unit normal to the left of the direction of travel, as (X, Z).
-
-        Compensation happens in the G18 plane, and ISO reads left from +Y.
-        Drawn the way a lathe control draws it -- Z to the right, X upwards --
-        +Y points at the reader, so left is the plain counter-clockwise quarter
-        turn of that picture: (Z, X) -> (-X, Z), which in the (X, Z) ordering
-        used here is (dr, dz) -> (dz, -dr). Turning in the (X, Z) plane instead
-        mirrors the picture and swaps G41 with G42. That is what this code did
-        before, and it put OD turning on a rear tool post -- G42 on this
-        machine -- on the wrong side of the contour.
-        """
-        return dz / length, -dr / length
-
-    def _add_compensated_segment(self, segment_data):
-        """Compensated path for one linear move, in diameter coordinates."""
-        (x1, z1), (x2, z2), line_num = segment_data
-        r1, r2 = x1 / 2.0, x2 / 2.0
-        dr, dz = r2 - r1, z2 - z1
-        length = math.hypot(dr, dz)
-        if length <= 1e-6:
+    def _compensate(self, move):
+        offset = offset_arc if isinstance(move, Arc) else offset_segment
+        try:
+            path = offset(move, self._comp_side(), self.tnr, self._nose_vector())
+        except ArcTooTight as error:
+            self._warn(move.line, 'ARC_COMP_TOO_TIGHT', str(error))
             return
-
-        nr, nz = self._left_normal(dr, dz, length)
-        nose_r, nose_z = self._nose_vector()
-        side = self._comp_side()
-        offr = side * nr * self.tnr - nose_r
-        offz = side * nz * self.tnr - nose_z
-
-        self._compensated.append(Move(line_num, ((r1 + offr) * 2.0, z1 + offz),
-                                      ((r2 + offr) * 2.0, z2 + offz), 'comp'))
-
-    def _add_compensated_arc(self, arc, cr, cz, radius, clockwise, line_num):
-        """Compensated path for one arc, concentric with the programmed one.
-
-        Whether the compensated radius grows or shrinks follows from the
-        geometry, not from the G-code alone -- reading G41 as "always larger"
-        got every second arc backwards. The tangent at any point of an arc is
-        the radius vector turned a quarter turn, counter-clockwise for G03 and
-        clockwise for G02. Turning it once more to reach the left normal
-        therefore lands on minus the radius vector for G03 and on plus it for
-        G02: the offset runs along the radius, and which way is decided by
-        direction of travel and compensation side together.
-
-        The endpoints move with it. They used to be copied from the programmed
-        arc while the radius changed underneath them, leaving a centre, a
-        radius and two endpoints that no single arc could satisfy.
-        """
-        outward = self._comp_side() * (1.0 if clockwise else -1.0)
-        comp_radius = radius + outward * self.tnr
-        if comp_radius <= 1e-9:
-            self._warn(line_num, 'ARC_COMP_TOO_TIGHT',
-                       f'Nose radius {self.tnr:g} mm does not fit into the '
-                       f'R{radius:g} arc — no compensated path exists')
-            return
-
-        nose_r, nose_z = self._nose_vector()
-        moved = []
-        for (x, z) in (arc.start, arc.end):
-            ur, uz = x / 2.0 - cr, z - cz
-            distance = math.hypot(ur, uz)
-            if distance < 1e-9:
-                return
-            moved.append(((cr + ur / distance * comp_radius - nose_r) * 2.0,
-                          cz + uz / distance * comp_radius - nose_z))
-
-        self._compensated.append(Arc(line_num, moved[0], moved[1],
-                                     ((cr - nose_r) * 2.0, cz - nose_z),
-                                     comp_radius, clockwise, 'comp'))
+        if path is not None:
+            self._compensated.append(path)
 
     def _center_from_r(self, r1, z1, r2, z2, r_word, clockwise, line_num):
         """Arc centre from an R word, in radius space.
@@ -1379,11 +1317,11 @@ class GCodeParser:
         # which is the same circle traversed the long way round.
         #
         # Left is the left of the picture the control draws -- see
-        # _left_normal. Taking the normal in the (X, Z) plane instead mirrors
+        # left_normal. Taking the normal in the (X, Z) plane instead mirrors
         # it, and mirroring puts every R arc on the wrong side of its chord:
         # a hemisphere on the face came out as a hollow, and the I/K form of
         # the same arc disagreed with the R form.
-        nr, nz = self._left_normal(dr, dz, chord)
+        nr, nz = left_normal(dr, dz, chord)
         side = (-1.0 if clockwise else 1.0) * (-1.0 if r_word < 0 else 1.0)
 
         cr = (r1 + r2) / 2.0 + side * height * nr
@@ -1391,110 +1329,8 @@ class GCodeParser:
         return cr, cz, radius
 
     def _hits_chuck(self, x1, z1, x2, z2) -> bool:
-        """Does the straight move from (x1,z1) to (x2,z2) enter the chuck?
-
-        The chuck is the region behind the chuck face that is no wider than the
-        jaws: z < chuck_z and |X| < chuck_diameter. X values are diameters and
-        the plot mirrors about the centre line, hence the absolute value.
-
-        Clipping the segment's parameter interval against the three half-planes
-        catches the case the old endpoint test could not: a move that crosses
-        the chuck while both of its endpoints sit outside.
-        """
-        lo, hi = 0.0, 1.0
-        lo, hi = self._clip_below(lo, hi, z1, z2 - z1, self.chuck_z)
-        if self.chuck_diameter is not None:
-            dx = x2 - x1
-            lo, hi = self._clip_below(lo, hi, x1, dx, self.chuck_diameter)
-            lo, hi = self._clip_above(lo, hi, x1, dx, -self.chuck_diameter)
-        # A grazing touch leaves a single point, which is the limit, not a crash.
-        return hi - lo > 1e-9
-
-    @staticmethod
-    def _clip_below(lo, hi, start, delta, bound):
-        """Narrow [lo,hi] to the part where start + t*delta < bound."""
-        if abs(delta) < 1e-12:
-            return (lo, hi) if start < bound else (1.0, 0.0)
-        t = (bound - start) / delta
-        return (lo, min(hi, t)) if delta > 0 else (max(lo, t), hi)
-
-    @staticmethod
-    def _clip_above(lo, hi, start, delta, bound):
-        """Narrow [lo,hi] to the part where start + t*delta > bound."""
-        if abs(delta) < 1e-12:
-            return (lo, hi) if start > bound else (1.0, 0.0)
-        t = (bound - start) / delta
-        return (max(lo, t), hi) if delta > 0 else (lo, min(hi, t))
-
-    def _arc_collision_span(self, arc):
-        """First sampled span of the arc that enters the chuck, or None.
-
-        Returning the span rather than a flag keeps the recorded collision on
-        the part of the arc that actually offends. Start and end coincide on a
-        full circle, so the chord would have been a single point.
-        """
-        previous = None
-        for point in self._sample_arc(arc):
-            if previous is not None and self._hits_chuck(*previous, *point):
-                return previous, point
-            previous = point
-        return None
+        return hits_chuck(x1, z1, x2, z2, self.chuck_z, self.chuck_diameter)
 
     def _sample_arc(self, arc):
         """The arc as a list of points, both ends included, in travel order."""
         return sample_arc(arc, self.ARC_SAMPLE_STEPS)
-
-    def _intersect_compensated_corners(self):
-        """Intersects corners of compensated paths (Lookahead Corner Handling)"""
-        # Consecutive straight moves of the compensated path; an arc between
-        # two of them leaves them apart, which the distance check catches.
-        straight = [i for i, move in enumerate(self._compensated) if isinstance(move, Move)]
-        for a, b in zip(straight, straight[1:]):
-            seg1 = self._compensated[a]
-            seg2 = self._compensated[b]
-
-            (x1, z1), (x2, z2) = seg1.start, seg1.end
-            (x3, z3), (x4, z4) = seg2.start, seg2.end
-
-            # Check if segments are connected (end point of seg1 near start point of seg2)
-            dist = math.hypot(x2 - x3, z2 - z3)
-            if dist > 0.1:  # Not connected, skip
-                continue
-
-            # Calculate intersection point of the two lines
-            intersection = self._line_intersection(x1, z1, x2, z2, x3, z3, x4, z4)
-
-            if intersection is not None:
-                ix, iz = intersection
-                # Update end point of seg1 and start point of seg2
-                self._compensated[a] = replace(seg1, end=(ix, iz))
-                self._compensated[b] = replace(seg2, start=(ix, iz))
-
-    def _line_intersection(self, x1, z1, x2, z2, x3, z3, x4, z4):
-        """
-        Calculates intersection point of two lines (not segments, but infinite lines).
-        Line 1: through (x1,z1) and (x2,z2)
-        Line 2: through (x3,z3) and (x4,z4)
-        Returns: (x, z) or None if parallel
-        """
-        # Direction vectors
-        dx1 = x2 - x1
-        dz1 = z2 - z1
-        dx2 = x4 - x3
-        dz2 = z4 - z3
-
-        # Determinant (cross product in 2D)
-        det = dx1 * dz2 - dz1 * dx2
-
-        # Parallel or identical
-        if abs(det) < 1e-10:
-            return None
-
-        # Parameter t for Line 1
-        t = ((x3 - x1) * dz2 - (z3 - z1) * dx2) / det
-
-        # Intersection point
-        ix = x1 + t * dx1
-        iz = z1 + t * dz1
-
-        return (ix, iz)
