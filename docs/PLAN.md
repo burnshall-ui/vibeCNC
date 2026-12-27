@@ -81,10 +81,19 @@ styling and scaling.
 ### B. Control specifications
 
 [controls.py](../vibe_cnc/controls.py) resolves `machine.control` at
-startup. Each registered ID pairs a parser type with its required cycle
-cards. [specs.py](../vibe_cnc/specs.py) loads the matching TOML data.
+startup. See [Selecting a controller](../README.md#selecting-a-controller)
+for the local YAML setting. Each ID in `_PROFILES` binds a parser type,
+required cycle cards, a lint rule class and an `EditorSyntax` instance. [specs.py](../vibe_cnc/specs.py) loads the matching TOML data.
 An unregistered ID, invalid specs or missing required cards stop startup.
 The sole implemented profile is [fanuc_0i_tf](../specs/fanuc_0i_tf/).
+
+[LintEngine](../vibe_cnc/lint_engine.py) handles analysis reuse, parse
+failures, chuck collisions, deduplication and ordering for every profile.
+[FanucRules](../vibe_cnc/fanuc_lint.py) interprets shop policies, applies
+source checks even after geometry failure, and runs execution checks on
+successful analyses. [EditorSyntax](../vibe_cnc/gcode_text.py) supplies
+highlight spans, length-preserving casing and the suffix inserted on Enter.
+The Qt editor converts Python indices to UTF-16 offsets and applies the theme.
 
 The editor and linter share one `Control`. Each gets a separate parser
 when needed. Completion and AI prompts use the same specs. The verifier
@@ -197,13 +206,13 @@ Paths are relative to [vibe_cnc/](../vibe_cnc/) unless linked elsewhere.
 | Parser construction | `Control.new_parser` supplies the editor, pending edits and draft checks. A contour uses a separate reader of the same parser type. | Verify parser isolation, tool updates and the control ID on each snapshot. |
 | Source and motion | `fanuc_blocks.py` reads comments, words, STOCK, T offsets, pauses and ends. `fanuc_modal.py` interprets groups and block repeats. `gcode_parser.py` dispatches cycles, non-motion blocks, contour skipping and G41/G42. | Verify source rows, units, diameter conversion, stop precedence, compensation and modal persistence. |
 | Cycles and arcs | `fanuc_contours.py`, `fanuc_arcs.py`, `fanuc_cycle_calls.py` and `fanuc_cycles.py` encode P/Q references, R sign, I/K offsets, packed fields, return paths and pass limits. | Test each control against independent geometry fixtures, including failure cases. |
-| Lint | `lint_engine.py` uses FANUC words, end codes, headers, G50/G96 and G76. `lint_cycles.py` interprets packed fields and G74/G75 blade steps. `lint_machine.py` interprets spindle, compensation, tool changes and reference returns. | Separate configurable shop expectations from execution semantics and test whole programs and snippets. |
+| Lint | `fanuc_lint.py` uses FANUC words, end codes, headers, G50/G96 and G76. `lint_cycles.py` interprets packed fields and G74/G75 blade steps. `lint_machine.py` interprets spindle, compensation, tool changes and reference returns. | Separate configurable shop expectations from execution semantics and test whole programs and snippets. |
 
 ### Editor, display and external consumers
 
 | Area | Current dependency | Check for a second control |
 |---|---|---|
-| Editor | `gcode_text.py` and `gcode_highlighter.py` recognize parentheses, semicolons and address words. `gcode_completer.py` combines spec data with fixed starters, prefixes, axis hints and macro calls. | Test compact blocks, comments, completion and inserted text in each dialect. |
+| Editor | `FANUC_SYNTAX` in `gcode_text.py` recognizes parentheses, semicolons and address words. `gcode_completer.py` combines spec data with fixed starters, prefixes, axis hints and macro calls. | Test compact blocks, comments, completion and inserted text in each dialect. |
 | Tools | `tool_model.py`, `dialogs/tool_editor.py` and `fanuc_blocks.py` split station and two offset digits. `tool_data.py` supplies tip orientations to compensation and `stock_model.py`. `plot_tools.py` displays T numbers. | Check the selected [tool library](../tools/tools.json), offset syntax and tool-post orientation together. |
 | Macros | `macro_data.py`, `dialogs/macro_editor.py`, completion and the main window use M98/G65 and P numbers from [macros.json](../tools/macros.json). | Check editing, filtering and insertion separately from execution support. |
 | Display | `readout.py` interprets G20, G96, G98 and M05 and maps move purposes to G words. `dro_panel.py` lists motion codes. The main window labels M01. | Supply compatible modal values or adapt the display. Verify speed, feed, units and optional stops. |

@@ -119,8 +119,8 @@ class Main(QMainWindow):
         macroPanelLayout.addWidget(self.btnNewMacro)
 
         # --- LEFT: Editor ---
-        self.editor = GCodeEditor(self.cfg_colors)
-        self.highlighter = GCodeHighlighter(self.editor.document(), self.cfg_colors)
+        self.editor = GCodeEditor(self.cfg_colors, control=self.control)
+        self.highlighter = GCodeHighlighter(self.editor.document(), self.cfg_colors, control=self.control)
         self.title_center = TitlePanel("PROGRAM (EDIT) — Vibe CNC", self.editor, self.cfg_colors)
         
         # --- Autocomplete: Install after Editor + Models ---

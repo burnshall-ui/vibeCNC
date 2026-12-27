@@ -40,6 +40,37 @@ def rules(findings, rule):
     return [f for f in findings if f.rule == rule]
 
 
+class ProfileRulesTests(unittest.TestCase):
+    def test_profile_selects_rules_and_program_end_but_collision_check_is_shared(self):
+        from dataclasses import replace
+        from vibe_cnc.controls import load_control
+
+        class TestRules:
+            def __init__(self, policies):
+                self.token = policies["token"]
+
+            @staticmethod
+            def is_snippet(code):
+                return "END" not in code
+
+            def findings(self, lines, analysis, snippet, cards):
+                return [Diagnostic(1, "INFO", "PROFILE", self.token)]
+
+            def clearance_findings(self, analysis, snippet):
+                return []
+
+        cfg = make_cfg(token="configured")
+        cfg.data["machine"] = {"chuck_z_limit": -5}
+        base = load_control(cfg)
+        control = replace(base, profile=replace(base.profile, lint_type=TestRules))
+        engine = LintEngine(cfg, control=control)
+        self.assertTrue(is_snippet("M30", control=control))
+        self.assertFalse(is_snippet("END", control=control))
+        findings = engine.run_all("G00 X20 Z2\nG01 Z-10")
+        self.assertEqual([f.rule for f in findings], ["PROFILE", "CHUCK_COLLISION"])
+        self.assertEqual(findings[0].message, "configured")
+
+
 class LintEngineProtectedMTests(unittest.TestCase):
     """VC-10: the rule is 'a protected M-code was commented out', nothing wider."""
 

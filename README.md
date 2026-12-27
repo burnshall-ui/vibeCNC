@@ -123,12 +123,32 @@ On macOS, use Command for the Ctrl shortcuts shown below.
 
 ## Configuration
 
-Check these settings in `config.yaml` against your setup.
+### Selecting a controller
 
-- `machine.control` selects the parser and matching specifications at
-  startup. The default and only supported profile is `fanuc_0i_tf` (FANUC
-  system A). An unknown profile or missing required cycle card stops startup
-  with a configuration error. Check `config.yaml` and [the profile](specs/fanuc_0i_tf/).
+1. Close Vibe CNC. Open `config.yaml` next to `vibe_cnc.py`. The app creates
+   this local file from [config.example.yaml](config.example.yaml) on first
+   launch. Later changes to the template leave your local settings intact.
+2. Set `control` inside the existing `machine` section. Keep its other keys,
+   including the chuck dimensions. There is no selector in the Settings dialog.
+
+   ```yaml
+   machine:
+     control: fanuc_0i_tf
+   ```
+
+3. Save the file and restart the app. The profile selects the parser used by
+   the plotter, the lint rules, editor syntax and the specifications used by
+   completion and AI prompts. Review the machine limits and shop policies
+   separately when changing setups.
+
+`fanuc_0i_tf` (FANUC 0i-TF, system A) is the only supported ID and the
+default if the key is missing or blank. If startup reports an unknown ID,
+restore the value above. For missing or invalid cycle cards, check the
+[profile files](specs/fanuc_0i_tf/). Adding a folder alone cannot enable
+a new controller. See [controller registration](docs/PLAN.md#b-control-specifications).
+
+### Machine and shop settings
+
 - `machine.chuck_z_limit` locates the chuck face. Use the measured outside
   diameter over the jaws for `machine.chuck_diameter`. While it is unset,
   every diameter behind the face counts as blocked.

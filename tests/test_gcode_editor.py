@@ -31,6 +31,35 @@ class AutoUppercaseTests(unittest.TestCase):
         self.addCleanup(widget.deleteLater)
         return widget
 
+    def test_profile_controls_casing_enter_and_highlighting(self):
+        from dataclasses import replace
+        from vibe_cnc.controls import load_control
+        from vibe_cnc.gcode_text import EditorSyntax
+
+        base = load_control()
+        syntax = EditorSyntax(lambda text: [(0, len(text), "comment")], str, "")
+        control = replace(base, profile=replace(base.profile, syntax=syntax))
+        widget = GCodeEditor(COLORS, control=control)
+        self.addCleanup(widget.deleteLater)
+        highlighter = GCodeHighlighter(widget.document(), COLORS, control=control)
+        QTest.keyClicks(widget, "g01")
+        QTest.keyClick(widget, Qt.Key.Key_Return)
+        self.app.processEvents()
+        self.assertEqual(widget.toPlainText(), "g01\n")
+        highlighter.rehighlight()
+        span, = widget.document().begin().layout().formats()
+        self.assertEqual(span.format.foreground().color().name().upper(), COLORS["CRT_GREEN_DIM"])
+
+    def test_non_bmp_comment_preserves_following_code_and_format_positions(self):
+        widget = self.editor()
+        highlighter = GCodeHighlighter(widget.document(), COLORS)
+        widget.setPlainText("(🦾 ok)g01")
+        self.app.processEvents()
+        self.assertEqual(widget.toPlainText(), "(🦾 ok)G01")
+        highlighter.rehighlight()
+        spans = widget.document().begin().layout().formats()
+        self.assertEqual([(r.start, r.length) for r in spans], [(0, 7), (7, 3)])
+
     def test_typed_code_becomes_upper_case(self):
         widget = self.editor()
 

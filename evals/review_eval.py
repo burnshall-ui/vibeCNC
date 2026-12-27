@@ -140,7 +140,7 @@ def _header_g40(lines, engine) -> Iterator[Change]:
         if not code:
             continue
         seen += 1
-        if seen > engine.HEADER_LINES:
+        if seen > engine.rules.HEADER_LINES:
             return
         if has(code, r'G0?40'):
             yield edit(lines, i, lambda c: drop(c, r'G0?40'))

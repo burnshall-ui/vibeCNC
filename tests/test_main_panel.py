@@ -88,6 +88,7 @@ class OperatorPanelTests(PanelCase):
     # --- run state ---
 
     def test_editor_lint_and_generation_use_the_same_control(self):
+        from dataclasses import replace
         from vibe_cnc.controls import _PROFILES
         from vibe_cnc.gcode_parser import GCodeParser
 
@@ -99,8 +100,10 @@ class OperatorPanelTests(PanelCase):
                 return super().analyze(code)
 
         name = RecordingParser.CONTROL_ID
-        with mock.patch.dict(_PROFILES, {name: (RecordingParser, _PROFILES[name][1])}):
+        with mock.patch.dict(_PROFILES, {name: replace(_PROFILES[name], parser_type=RecordingParser)}):
             win = self.window()
+            self.assertIs(win.control, win.editor.control)
+            self.assertIs(win.control, win.highlighter.control)
             self.assertIs(win.control, win.plotter.control)
             self.assertIs(win.control, win.linter.control)
             self.assertIs(win.control.specs, win.completer.specs)

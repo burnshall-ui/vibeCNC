@@ -3,6 +3,17 @@ import unittest
 from vibe_cnc.gcode_text import uppercase_code
 
 
+class SyntaxTests(unittest.TestCase):
+    def test_compact_words_and_unclosed_comments_without_qt(self):
+        from vibe_cnc.controls import load_control
+        line = "N1g075X.2(keep M30"
+        spans = load_control().profile.syntax.spans(line)
+        self.assertEqual([(line[i:j], role) for i, j, role in spans], [
+            ("N1", "sequence"), ("g075", "command"), ("X.2", "parameter"),
+            ("(keep M30", "comment"),
+        ])
+
+
 class UppercaseCodeTests(unittest.TestCase):
     def test_code_is_upper_cased(self):
         self.assertEqual(uppercase_code("g01 x10. z-5. f0.2"), "G01 X10. Z-5. F0.2")

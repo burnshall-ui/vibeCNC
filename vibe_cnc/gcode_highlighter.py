@@ -1,9 +1,8 @@
-import re
 from PyQt6.QtCore import QSize, QRect, QTimer, Qt
 from PyQt6.QtGui import QColor, QTextCharFormat, QSyntaxHighlighter, QPainter, QTextCursor
 from PyQt6.QtWidgets import QWidget, QPlainTextEdit, QFrame, QLabel, QVBoxLayout
 
-from vibe_cnc.gcode_text import uppercase_code
+from vibe_cnc.controls import Control, load_control
 
 class TitlePanel(QWidget):
     def __init__(self, title: str, content: QWidget, colors: dict):
@@ -13,58 +12,40 @@ class TitlePanel(QWidget):
         self.header.setMinimumHeight(28)
         v.addWidget(self.header); v.addWidget(content)
 
-# Match comment spans (parenthesized, including unclosed while typing, or
-# trailing ';') and Fanuc address words even in compact blocks like
-# N620G075X24.P500F0.05 without spaces between words.
-_COMMENT = re.compile(r'\([^)]*(?:\)|$)|;[^\n]*')
-_WORD = re.compile(r'(?<![A-Z])([A-Z])([-+]?(?:\d+\.?\d*|\.\d+))', re.IGNORECASE)
-_G_NUM = re.compile(r'\d+(?:\.\d+)?')
-_AXIS_LETTERS = frozenset('XYZUWABCIKR')
-
-
 class GCodeHighlighter(QSyntaxHighlighter):
-    def __init__(self, doc, colors: dict):
+    def __init__(self, doc, colors: dict, *, control: Control | None = None):
         super().__init__(doc)
+        self.control = control or load_control()
+        self.syntax = self.control.profile.syntax
         self.c = colors
         def fmt(color, bold=False):
             f = QTextCharFormat()
             f.setForeground(QColor(color))
             if bold: f.setFontWeight(600)
             return f
-        self.fmtN      = fmt(self.c['WHITE'])
-        self.fmtG      = fmt(self.c['CRT_GREEN'], True)
-        self.fmtAxis   = fmt(self.c['FANUC_YELLOW'])
-        self.fmtFS     = fmt(self.c['FANUC_YELLOW'])
-        self.fmtTM     = fmt(self.c['CYAN'], True)
-        self.fmtCmt    = fmt(self.c['CRT_GREEN_DIM'])
-
-    def _highlight_code(self, segment: str, offset: int):
-        for m in _WORD.finditer(segment):
-            letter = m.group(1).upper()
-            value = m.group(2)
-            fmt = None
-            if letter == 'N' and value.isdigit():
-                fmt = self.fmtN
-            elif letter == 'G' and _G_NUM.fullmatch(value):
-                fmt = self.fmtG
-            elif letter in ('T', 'M') and value.isdigit():
-                fmt = self.fmtTM
-            elif letter in _AXIS_LETTERS:
-                fmt = self.fmtAxis
-            elif letter in ('F', 'S'):
-                fmt = self.fmtFS
-            if fmt is not None:
-                self.setFormat(offset + m.start(), m.end() - m.start(), fmt)
+        self.formats = {
+            'sequence': fmt(colors['WHITE']),
+            'command': fmt(colors['CRT_GREEN'], True),
+            'parameter': fmt(colors['FANUC_YELLOW']),
+            'auxiliary': fmt(colors['CYAN'], True),
+            'comment': fmt(colors['CRT_GREEN_DIM']),
+        }
 
     def highlightBlock(self, text: str):
-        pos = 0
-        for m in _COMMENT.finditer(text):
-            if m.start() > pos:
-                self._highlight_code(text[pos:m.start()], pos)
-            self.setFormat(m.start(), m.end() - m.start(), self.fmtCmt)
-            pos = m.end()
-        if pos < len(text):
-            self._highlight_code(text[pos:], pos)
+        # QTextDocument counts UTF-16 units, including two for each non-BMP character.
+        positions = _qt_positions(text)
+        for start, end, role in self.syntax.spans(text):
+            self.setFormat(positions[start], positions[end] - positions[start], self.formats[role])
+
+
+def _qt_positions(text):
+    if text.isascii():
+        return range(len(text) + 1)
+    offsets = [0]
+    for char in text:
+        offsets.append(offsets[-1] + (2 if ord(char) > 0xffff else 1))
+    return offsets
+
 
 class LineNumberArea(QWidget):
     def __init__(self, editor):
@@ -75,8 +56,10 @@ class LineNumberArea(QWidget):
         self.codeEditor.lineNumberAreaPaintEvent(event)
 
 class GCodeEditor(QPlainTextEdit):
-    def __init__(self, colors: dict):
+    def __init__(self, colors: dict, *, control: Control | None = None):
         super().__init__()
+        self.control = control or load_control()
+        self.syntax = self.control.profile.syntax
         self.c = colors
         self.error_lines = []  # List of error lines
         self.sim_current_line = None  # Current simulation line (yellow marker)
@@ -199,7 +182,7 @@ class GCodeEditor(QPlainTextEdit):
         block = self.document().begin()
         while block.isValid():
             text = block.text()
-            if uppercase_code(text) != text:
+            if self.syntax.uppercase(text) != text:
                 self._fixTimer.start(0)
                 return
             block = block.next()
@@ -217,17 +200,18 @@ class GCodeEditor(QPlainTextEdit):
         block = self.document().begin()
         while block.isValid():
             text = block.text()
-            fixed = uppercase_code(text)
+            fixed = self.syntax.uppercase(text)
             if fixed != text:
+                positions = _qt_positions(text)
                 start = None
                 for index, (old, new) in enumerate(zip(text, fixed)):
                     if old != new and start is None:
                         start = index
                     elif old == new and start is not None:
-                        runs.append((block.position() + start, fixed[start:index]))
+                        runs.append((block.position() + positions[start], fixed[start:index]))
                         start = None
                 if start is not None:
-                    runs.append((block.position() + start, fixed[start:]))
+                    runs.append((block.position() + positions[start], fixed[start:]))
             block = block.next()
         if not runs:
             return
@@ -269,8 +253,10 @@ class GCodeEditor(QPlainTextEdit):
         start = cursor.selectionStart()
         block = self.document().findBlock(start)
         # The text before the caret says whether it is inside a comment.
-        before = block.text()[:start - block.position()]
-        cased = uppercase_code(before + typed)[len(before):]
+        prefix = QTextCursor(block)
+        prefix.setPosition(start, QTextCursor.MoveMode.KeepAnchor)
+        before = prefix.selectedText()
+        cased = self.syntax.uppercase(before + typed)[len(before):]
         if cased == typed:
             return False
         cursor.insertText(cased)  # replaces a selection, as typing does
@@ -278,19 +264,14 @@ class GCodeEditor(QPlainTextEdit):
         return True
 
     def keyPressEvent(self, event):
-        """Handle Enter key to add semicolon; type code in capitals"""
-        if event.key() == Qt.Key.Key_Return or event.key() == Qt.Key.Key_Enter:
-            # Get current line
+        """Apply the selected line suffix and casing rules."""
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             cursor = self.textCursor()
-            current_line = cursor.block().text()
-
-            # Check if line doesn't already end with semicolon or is empty
-            if current_line.strip() and not current_line.strip().endswith(';'):
-                # Add semicolon before pressing Enter
+            line = cursor.block().text().strip()
+            suffix = self.syntax.line_suffix
+            if line and suffix and not line.endswith(suffix.strip()):
                 cursor.movePosition(cursor.MoveOperation.EndOfLine)
-                cursor.insertText(' ;')
-
-            # Process Enter normally
+                cursor.insertText(suffix)
             super().keyPressEvent(event)
         elif self._typed_in_capitals(event):
             return

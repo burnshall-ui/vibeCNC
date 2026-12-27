@@ -24,7 +24,8 @@ paths:
   sim_share: \\linuxcnc-vm\sim\incoming
 
 machine:
-  # Registered parser and matching specs/ folder. Only fanuc_0i_tf ships.
+  # Edit this key in config.yaml and restart. Only fanuc_0i_tf ships.
+  # See README.md, "Selecting a controller" for syntax and startup errors.
   control: fanuc_0i_tf
 
   # Z of the chuck face. Anything behind it is inside the chuck.
