@@ -5,11 +5,28 @@ from bisect import bisect_left, bisect_right
 from .ir import Toolpath
 
 
+def tool_at(line, changes):
+    """Last tool at or before line in sorted (line, tool) pairs, or 0."""
+    end = bisect_right(changes, line, key=lambda pair: pair[0])
+    return changes[end - 1][1] if end else 0
+
+
+class ToolChangeIndex:
+    """One tool lookup shared by the rendered tool, path colours and stock."""
+
+    def __init__(self, path: Toolpath):
+        self.changes = sorted((c.line, c.tool) for c in path.tool_changes)
+
+    def at(self, line: int) -> int:
+        return tool_at(line, self.changes)
+
+
 class PlaybackIndex:
     """Moves are in source order. A cycle's moves all share its call line."""
 
     def __init__(self, path: Toolpath):
         self.lines = tuple(move.line for move in path.moves)
+        self.tools = ToolChangeIndex(path)
 
     def indices(self, line: int) -> range:
         """Zero-based indices of the moves in a one-based source line."""

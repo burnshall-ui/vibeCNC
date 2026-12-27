@@ -40,6 +40,7 @@ from dataclasses import dataclass
 
 from .arc_geometry import sample_arc
 from .ir import Arc, Stock, Toolpath
+from .playback import ToolChangeIndex, tool_at as tool_at  # keep the original import path
 from .tool_data import BLADE_TYPES, NOSE_OFFSETS, blade_width, nose_direction_of
 from .tool_shape import turning_tool
 
@@ -270,20 +271,6 @@ class StockModel:
         return points
 
 
-def tool_at(line, changes):
-    """The tool in the spindle on `line`: the last change at or before it.
-
-    changes is (line, tool) pairs sorted by line, from the parser's
-    `tool_changes`. 0 before the first change.
-    """
-    tool = 0
-    for change_line, number in changes:
-        if change_line > line:
-            break
-        tool = number
-    return tool
-
-
 class StockPlayback:
     """The stock after the first n moves of a parsed program.
 
@@ -296,10 +283,11 @@ class StockPlayback:
     for another n.
     """
 
-    def __init__(self, toolpath: Toolpath, tools: dict):
+    def __init__(self, toolpath: Toolpath, tools: dict, *, changes: ToolChangeIndex | None = None):
         self.stock = toolpath.stock
-        changes = sorted((change.line, change.tool) for change in toolpath.tool_changes)
-        self._moves = [self._move(move, body_for(tools.get(tool_at(move.line, changes))))
+        if changes is None:
+            changes = ToolChangeIndex(toolpath)
+        self._moves = [self._move(move, body_for(tools.get(changes.at(move.line))))
                        for move in toolpath.moves]
         self._model = None
         self._applied = 0

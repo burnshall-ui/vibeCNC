@@ -24,7 +24,7 @@ from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
 from vibe_cnc.plot_geometry import fit_bounds, fit_limits
-from vibe_cnc.stock_model import StockPlayback, body_for, tool_at
+from vibe_cnc.stock_model import StockPlayback, body_for
 from vibe_cnc.tool_shape import (
     blade_outline, drill_outline, thread_outline, threading_tool,
     turning_outline, turning_tool,
@@ -198,7 +198,6 @@ class GCodePlotterWidget(QWidget):
         self._scene_bg = None
         self._glow = []
         self._tool_art = {}   # tool number -> its artists in the motion layer
-        self._changes = []    # (line, tool) of every tool change, by line
         # A move running its course: see _start_glide. 50 frames a second at most.
         self._glide = None
         self._glide_timer = QTimer(self)
@@ -319,11 +318,6 @@ class GCodePlotterWidget(QWidget):
         """Starts delayed update (150ms debounce)"""
         self.update_timer.stop()
         self.update_timer.start(150)  # Shortened to 150ms (from 500ms) thanks to caching
-
-    def update_plot_immediate(self, gcode: str):
-        """Immediate update without debounce"""
-        self.pending_code = gcode
-        self._do_update()
 
     def shutdown(self):
         """Stops the timers before the widgets they fire into go away."""
@@ -750,9 +744,8 @@ class GCodePlotterWidget(QWidget):
         self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)
                          if isinstance(move, Move)}
         self._stock_cache = None
-        self._stock_playback = StockPlayback(self.toolpath, self.analysis.tool_items)
-        self._changes = sorted((change.line, change.tool)
-                               for change in self.toolpath.tool_changes)
+        self._stock_playback = StockPlayback(self.toolpath, self.analysis.tool_items,
+                                             changes=self.playback.tools)
         self._drill_lines = self._lines_drilled()
 
         if not self._draw_scene():
@@ -869,7 +862,7 @@ class GCodePlotterWidget(QWidget):
         point = None
         if current is not None:
             line = self.toolpath.moves[current].line
-            number = tool_at(line, self._changes)
+            number = self.playback.tools.at(line)
             point = self._tool_point()
         for other, artists in self._tool_art.items():
             if other != number:
@@ -1171,11 +1164,10 @@ class GCodePlotterWidget(QWidget):
 
     def _lines_drilled(self) -> frozenset:
         """The lines whose cuts a drill makes, so they get the drill's colour."""
-        changes = sorted((change.line, change.tool) for change in self.toolpath.tool_changes)
         tools = self.analysis.tool_items
         return frozenset(move.line for move in self.toolpath.moves
                          if isinstance(move, Move) and move.purpose == 'cut'
-                         and body_for(tools.get(tool_at(move.line, changes))).kind == 'drill')
+                         and body_for(tools.get(self.playback.tools.at(move.line))).kind == 'drill')
 
     def _on_mouse_release(self, event):
         """Mouse release event"""
@@ -1270,6 +1262,8 @@ class GCodePlotterWidget(QWidget):
         """Sets G-code and updates plot immediately"""
         self.pending_code = gcode
         self._do_update()
+
+    update_plot_immediate = set_gcode
 
     def set_live_max_line(self, line_num: int, glide_ms: int = 0):
         """Sets the maximum line for live drawing (only draws up to this line)
