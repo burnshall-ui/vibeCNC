@@ -1,11 +1,14 @@
 """Resolve a runnable controller profile without importing Qt."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
 
 from . import fanuc_assist
+from .camotics_bridge import CamoticsPreview
 from .fanuc_macros import FANUC_MACROS, FanucMacros
 from .fanuc_completion import FanucCompletion
+from .fanuc_export import prepare_camotics
 from .fanuc_lint import FanucRules
 from .gcode_text import EditorSyntax, FANUC_SYNTAX
 from .gcode_parser import CYCLE_CODES, GCodeParser
@@ -21,6 +24,7 @@ class Profile:
     completion_type: type
     assist: ModuleType
     macros: FanucMacros
+    prepare_camotics: Callable[[str], CamoticsPreview] | None = None
 
 
 # Adding TOML data alone must never enable execution with a different parser.
@@ -33,6 +37,7 @@ _PROFILES = {
         completion_type=FanucCompletion,
         assist=fanuc_assist,
         macros=FANUC_MACROS,
+        prepare_camotics=prepare_camotics,
     ),
 }
 

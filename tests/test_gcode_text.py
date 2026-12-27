@@ -3,6 +3,48 @@ import unittest
 from vibe_cnc.gcode_text import uppercase_code
 
 
+class CamoticsPreviewTests(unittest.TestCase):
+    def test_preview_handles_compact_and_padded_words_and_preserves_comments(self):
+        from vibe_cnc.controls import load_control
+        prepare = load_control().profile.prepare_camotics
+        for line in ("N10G50S2500", "N10 G050 S2500", "N10g50s2500"):
+            self.assertEqual(prepare(line).text.strip(), "N10")
+        self.assertEqual(prepare("N10G050(note)S2500\r\nN20g096S150 (G96) ; G50 S2\r\n").text,
+                         "N10(note)\r\nN20G97S150 (G96) ; G50 S2\r\n")
+        code = "(--- G96 ---)\n; G50 S1\nG960 X2\nG96.1\n"
+        self.assertEqual(prepare(code).text, code)
+        self.assertFalse(prepare(code).notice)
+        self.assertIn("RPM", prepare("G96 S150").notice)
+        self.assertNotIn("G96", prepare("G50 S2500").notice)
+
+    def test_preview_and_share_receive_separate_text_in_temporary_files(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from vibe_cnc.camotics_bridge import CamoticsBridge
+        from vibe_cnc.controls import load_control
+
+        original = "N1G50S2500\r\nN2G96S180 (Ø)\r\n"
+        preview = load_control().profile.prepare_camotics(original)
+        with TemporaryDirectory() as root:
+            bridge = CamoticsBridge(SimpleNamespace(data={"paths": {"sim_share": root}}))
+            bridge.tmp_file = str(Path(root, "preview.nc"))
+            with patch.object(bridge, "_validate_exe_path", return_value=(True, "mock")), \
+                    patch("vibe_cnc.camotics_bridge.subprocess.Popen", side_effect=OSError("test")):
+                self.assertFalse(bridge.quick_sim(preview.text)[0])
+            self.assertEqual(Path(bridge.tmp_file).read_bytes(), "N1\r\nN2G97S180 (Ø)\r\n".encode())
+            self.assertFalse(Path(root, "original.nc").exists())
+            self.assertTrue(bridge.save_and_copy_to_vm(original, "original.nc")[0])
+            self.assertEqual(Path(root, "original.nc").read_bytes(), original.encode())
+
+    def test_ambiguous_limit_is_rejected(self):
+        from vibe_cnc.controls import load_control
+        for line in ("G50 X2", "G50 S2500 M03", "G50 S12.5", "G50 G96 S200"):
+            with self.assertRaisesRegex(ValueError, "Line 2"):
+                load_control().profile.prepare_camotics("G18\n" + line)
+
+
 class SyntaxTests(unittest.TestCase):
     def test_completion_filters_tool_words_and_respects_comments_without_qt(self):
         from vibe_cnc.controls import load_control

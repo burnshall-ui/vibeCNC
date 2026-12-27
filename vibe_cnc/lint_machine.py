@@ -105,7 +105,7 @@ def compensation_findings(analysis, snippet):
 
     # Open compensation at program end. A snippet may leave it on: the
     # program it goes into cancels it.
-    if comp_active and not snippet:
+    if comp_active and not snippet and analysis.limit is None:
         finds.append(Diagnostic(len(lines), WARNING, "TNR_OPEN_AT_END",
                                 "Set G40 before program end.",
                                 hint="Cancel compensation with G40 before the program ends."))

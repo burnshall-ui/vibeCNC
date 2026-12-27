@@ -13,6 +13,45 @@ def all_segments(paths):
             + paths["comp_cut"] + paths["comp_arc"] + paths["collisions"])
 
 
+class SimulationLimitTests(unittest.TestCase):
+    def test_limit_preserves_only_the_known_path_and_tool_state(self):
+        from vibe_cnc.stock_model import StockPlayback
+        tools = {1: {"type": "drill", "d_mm": 8}}
+        parser = GCodeParser(chuck_z=-100, tools=tools)
+        prefix = "(STOCK D40 L50)\nT0101 G97 S800 M03\nG00 X0 Z2\nG01 Z-10 F0.1"
+        for word in ("G020", "G017", "G019", "G065P9010", "M098P1000"):
+            with self.subTest(word=word):
+                code = prefix + f"\nN10{word}T0512F123S456X10Z-127\nG21 G18 G01 Z-200\nM30\n"
+                a = parser.analyze(code)
+                self.assertEqual((a.limit.line, a.limit.stop_before), (5, 5))
+                self.assertEqual(len(a.blocks), 7)
+                self.assertEqual(set(a.modal), {1, 2, 3, 4})
+                self.assertEqual([m.line for m in a.toolpath.moves], [3, 4])
+                self.assertEqual([t.tool for t in a.toolpath.tool_changes], [1])
+                self.assertEqual((parser.tool, parser.f, parser.s), (1, 0.1, 800))
+                self.assertEqual(a.collisions, ())
+                self.assertIsNone(a.program_end)
+                stock = StockPlayback(a.toolpath, tools).at()
+                self.assertEqual(stock.at(-5), (8, 40))
+                self.assertEqual(stock.at(-20), (0, 40))
+        self.assertIsNone(parser.analyze("G21 G18 G00 X42").limit)
+
+    def test_unsupported_words_in_comments_or_after_end_are_not_executed(self):
+        a = GCodeParser(tools={}).analyze("(G20 M98) G00 X5 ; G17\nM30\nG65 P123")
+        self.assertIsNone(a.limit)
+        self.assertEqual(a.program_end["line"], 2)
+
+    def test_unsupported_contour_stops_before_cycle_without_partial_passes(self):
+        for word in ("G20", "G17", "G19", "M98 P123", "G65 P9000"):
+            code = ("G00 X40 Z2\nG71 U1\nG71 P10 Q20 T0512\nN10 G00 X30\n"
+                    f"{word}\nN20 G01 Z-20\nM30")
+            a = GCodeParser(tools={}).analyze(code)
+            self.assertEqual((a.limit.line, a.limit.stop_before), (5, 3))
+            self.assertEqual([m.line for m in a.toolpath.moves], [1])
+            self.assertEqual(a.toolpath.tool_changes, ())
+            self.assertEqual(set(a.modal), {1, 2})
+
+
 class FanucStateTests(unittest.TestCase):
     def test_setup_updates_display_without_overwriting_motion_or_speed(self):
         parser = GCodeParser(tools={})

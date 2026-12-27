@@ -196,6 +196,14 @@ class DeleteGuardTests(unittest.TestCase):
         self.assertIs(outcome.best, outcome.draft)
         self.assertFalse(outcome.lint_clean)
 
+    def test_deleting_an_unsupported_mode_cannot_turn_a_draft_clean(self):
+        for word in ("G20", "G17", "G19", "G65", "M98 P1000"):
+            model = Model(answer(word + "\nG00 X1"), answer("G00 X1"))
+            outcome = verify(model, "Move", None, linter(), snippet=True, corrections=1)
+            self.assertFalse(outcome.lint_clean)
+            self.assertEqual(outcome.attempts[1].dropped, (word,))
+            self.assertIs(outcome.best, outcome.draft)
+
     def test_tool_offset_and_macro_call_counts_survive_a_correction(self):
         draft = "T0512\nN10M098P01000\nM98 P1000\nG65 P9010"
         changed = "T0501\nM98 P1000\nM98 P9010\n(G65 P9010)"
@@ -207,7 +215,8 @@ class DeleteGuardTests(unittest.TestCase):
     def test_fix_that_drops_a_macro_is_rejected_even_without_cards(self):
         model = Model(answer("M98 P1000\n" + G76_POINT), answer(G76_RIGHT),
                       answer("M98 P1000\n" + G76_RIGHT))
-        outcome = verify(model, "Thread", None, linter(), snippet=True)
+        outcome = verify(model, "Thread", None, linter(), snippet=True, corrections=2)
+        self.assertFalse(outcome.lint_clean)  # The restored macro still limits simulation.
         self.assertEqual(outcome.attempts[1].dropped, ("M98 P1000",))
         self.assertIn("M98 P1000", model.sent[2][0][-1]["content"])
         self.assertIs(outcome.best, outcome.attempts[2])

@@ -15,7 +15,11 @@ def is_snippet(code: str) -> bool:
     it: the program it goes into has them. Only the code words count; a
     comment that says M30 ends nothing.
     """
-    return all(PROGRAM_END_CODES.isdisjoint(b.m_codes) for b in read_blocks(code))
+    return is_snippet_from_blocks(read_blocks(code))
+
+
+def is_snippet_from_blocks(lines):
+    return all(PROGRAM_END_CODES.isdisjoint(b.m_codes) for b in lines)
 
 
 class FanucRules:
@@ -127,7 +131,8 @@ class FanucRules:
         #    not finished, and the rule about the end -- the retract -- has
         #    nothing to look at, so a program that merely lost its M30 came
         #    through clean.
-        if not snippet and analysis is not None and analysis.program_end is None:
+        if (not snippet and analysis is not None and analysis.program_end is None
+                and (analysis.limit is None or is_snippet_from_blocks(lines))):
             finds.append(Diagnostic(len(lines), ERROR, "PROGRAM_END",
                                     "No program end: M30 (or M02) is missing.",
                                     hint="End the program with M30, after the retract."))

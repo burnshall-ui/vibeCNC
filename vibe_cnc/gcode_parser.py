@@ -11,12 +11,13 @@ from .compensation import ArcTooTight, intersect_corners, offset_arc, offset_seg
 from .fanuc_arcs import programmed_arc
 from .fanuc_contours import ContourIndex, check_type_one_contour
 from .fanuc_blocks import Block, BlockStop, read_blocks, read_stock
+from .fanuc_support import simulation_limit
 from .fanuc_cycle_calls import CycleCalls
 from .fanuc_cycles import (PATTERN_PASS_LIMIT, ROUGHING_PASS_LIMIT, box_corners,
                            pattern_passes, roughing_levels, roughing_pass)
 from .fanuc_tools import FANUC_TOOLS
 from .fanuc_modal import BOX_MODES, ModalState
-from .ir import Arc, Move, ProgramAnalysis, ToolChange, Toolpath
+from .ir import Arc, Move, ProgramAnalysis, SimulationLimit, ToolChange, Toolpath
 from .tool_data import insert_radius, nose_direction_of, nose_offset
 
 # G-codes whose X/Z/U/W/R words are dwell times, offsets or cycle parameters
@@ -162,11 +163,14 @@ class GCodeParser:
         self._contours = ContourIndex(lines)
         stock = read_stock(gcode)
 
+        limit = None
         for block in lines:
             line_num = block.line
             if line_num in self._skip:
                 continue
-            self._parse_line(block)
+            limit = self._parse_line(block)
+            if limit is not None:
+                break
             self.modal[line_num] = self.state.snapshot()
             stop = block.stop
             if stop is None:
@@ -180,7 +184,7 @@ class GCodeParser:
 
         # splitlines() omits the editor's last empty row. The position
         # display still needs the state there if execution reached it.
-        if self.program_end is None and (not gcode or gcode.endswith('\n')):
+        if limit is None and self.program_end is None and (not gcode or gcode.endswith('\n')):
             self.modal[len(lines) + 1] = self.state.snapshot()
 
         # Post-processing: intersect corners (Lookahead Corner Handling)
@@ -194,6 +198,7 @@ class GCodeParser:
         self.analysis = ProgramAnalysis(
             source=gcode,
             control_id=self.CONTROL_ID,
+            limit=limit,
             toolpath=self.toolpath,
             blocks=self.blocks,
             modal=dict(self.modal),
@@ -240,11 +245,28 @@ class GCodeParser:
         if warning not in self.warnings:
             self.warnings.append(warning)
 
-    def _parse_line(self, line: Block):
+    def _parse_line(self, line: Block) -> SimulationLimit | None:
         """Parse one block with its comments and surrounding spaces removed."""
         line_num = line.line
         if not line.code or line.code.startswith('%'):
             return
+
+        # Validate before applying any words, including arguments on a macro call.
+        limit = simulation_limit(line, line_num)
+        if limit is not None:
+            return limit
+
+        rows = None
+        if line.text("P") is not None and line.text("Q") is not None:
+            for g in line.g_codes:
+                if g in CONTOUR_CODES:
+                    rows = self._contours.resolve(g, line, self._warn)
+                    # A partial contour would turn a missing segment into an invented cut.
+                    for row in rows or ():
+                        limit = simulation_limit(self.blocks[row - 1], line_num)
+                        if limit is not None:
+                            return limit
+                    break
 
         # Process G words in source order so a contour reader inherits the
         # motion mode in force at the call.
@@ -255,7 +277,7 @@ class GCodeParser:
             self.cycle_lines.add(line_num)
             self.cycle = f'G{g:02d}'
             if g in CONTOUR_CODES:
-                self._read_contour_cycle(line, g)
+                self._read_contour_cycle(line, g, rows)
             else:
                 for kind, a, b in self._calls.moves(line, g, (self.x, self.z), self._warn):
                     self._record_move(kind, a, b, line_num)
@@ -339,7 +361,7 @@ class GCodeParser:
 
     # --- Canned cycles ----------------------------------------------------
 
-    def _read_contour_cycle(self, line: Block, code: int):
+    def _read_contour_cycle(self, line: Block, code: int, rows: range | None):
         """Resolve P/Q once. Only a block with neither word can be a setup."""
         line_num = line.line
         missing = [a for a in 'PQ' if line.text(a) is None]
@@ -360,7 +382,6 @@ class GCodeParser:
                        "The following path is uncertain without a contour range.")
             return
 
-        rows = self._contours.resolve(code, line, self._warn)
         if rows is None:
             return
         contour = self._contour_points(rows, line_num)

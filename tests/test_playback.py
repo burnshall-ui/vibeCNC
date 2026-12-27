@@ -43,6 +43,16 @@ class PlaybackControllerTests(unittest.TestCase):
         self.player.load(replace(analysis, toolpath=path))
         return self.player
 
+    def test_incomplete_program_stops_at_boundary_even_after_seek(self):
+        player = self.run_program("G00 X40 Z2\nG71 U1\nG71 P10 Q20\nN10 G00 X30\nG20\nN20 G01 Z-10")
+        self.assertEqual(player.step().line, 1)
+        player.seek(1)
+        self.assertEqual(player.step().line, 2)
+        self.assertEqual(player.step().reason, "incomplete")
+        self.assertEqual(player.state, "STOPPED")
+        self.assertIsNone(player.step())
+        self.assertEqual(self.run_program("G65 P42").step().reason, "incomplete")
+
     def test_feed_hold_resume_reset_and_reload(self):
         p = self.run_program("G00 X30.\nG01 Z-10.")
         self.assertEqual(p.step().line, 1)

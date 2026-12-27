@@ -85,6 +85,21 @@ class Toolpath:
 
 
 @dataclass(frozen=True)
+class SimulationLimit:
+    """First unmodelled operation. Its source may belong to a called contour."""
+    line: int
+    stop_before: int
+    word: str
+    reason: str
+
+    @property
+    def message(self):
+        origin = f" on line {self.line}" if self.line != self.stop_before else ""
+        return (f"Simulation incomplete. Stopped before line {self.stop_before}. "
+                f"{self.word}{origin} — {self.reason}.")
+
+
+@dataclass(frozen=True)
 class ProgramAnalysis:
     """One completed parse of a program: dialect-free geometry plus execution state.
 
@@ -108,6 +123,7 @@ class ProgramAnalysis:
     tools_available: bool = True
     # Untagged snapshots may be displayed but cannot satisfy a lint cache lookup.
     control_id: Optional[str] = None
+    limit: Optional[SimulationLimit] = None
 
     def modal_at(self, line: int) -> dict | None:
         """Return the last executed row's state, including across skipped rows."""

@@ -260,8 +260,8 @@ class Main(QMainWindow):
             self.lblRunState: "STOP = not running, RUN = running, HOLD = paused",
             self.btnOpen: "Open a program (Ctrl+O), or pick one of the recent ones",
             self.btnSave: "Save the program (Ctrl+S)",
-            self.btnSim: "Show the program in CAMotics (3D). If CAMotics cannot start, "
-                         "it is copied to the VM share instead. F5 does the same with a lint check first.",
+            self.btnSim: "Lint and preview in CAMotics (F5). If launch fails, ask before copying "
+                         "the original text to the configured VM share.",
             self.btnAna: "Check the program against the policies and ask the AI to review it (Enter in the assist box; Ctrl+L: lint only)",
             self.btnGen: f"Generate G-code from the text in the assist box ({generate_key} in the assist box)",
             self.btnSettings: "Machine, AI, paths and font size",
@@ -291,7 +291,7 @@ class Main(QMainWindow):
         self.btnSave.clicked.connect(self.action_save)
         self.btnAna.clicked.connect(self.action_analyze)
         self.btnGen.clicked.connect(self.action_generate)
-        self.btnSim.clicked.connect(self.action_send_to_sim)
+        self.btnSim.clicked.connect(self.quick_sim)
         self.btnSettings.clicked.connect(self.action_settings)
         self.input.returnPressed.connect(self.action_analyze)
         # Generating calls the AI on whatever is typed, so it is not the plain
@@ -622,8 +622,13 @@ class Main(QMainWindow):
             self._show_frame(frame)
         if self.sim_state == "STOPPED":
             self._clear_sim_display()
-            self._append_system_message(f"Program finished ({frame.code})" if frame.code
-                                        else "End of input")
+            if frame.reason == "incomplete":
+                message = self.playback.analysis.limit.message
+                self.status.showMessage(message, 0)
+                self._append_system_message(message)
+            else:
+                self._append_system_message(f"Program finished ({frame.code})" if frame.code
+                                            else "End of input")
         elif self.sim_state == "PAUSED":
             self.sim_timer.stop()
             if frame.code:
@@ -880,47 +885,65 @@ class Main(QMainWindow):
         return code, findings
 
     def quick_sim(self):
-        """F5: Quick Sim with CAMotics (Hot-Reload)"""
+        """One lint and preview path for F5 and the CAMotics button."""
         code, findings = self._lint_editor()
-        # Warnings stay marked in the editor. Only errors require confirmation.
+        prepare = self.control.profile.prepare_camotics
+        blocked = next((f for f in findings if f.rule in ("PARSER_FAILED", "SIMULATION_INCOMPLETE")), None)
+        if blocked or prepare is None:
+            message = blocked.message if blocked else "This control has no CAMotics preview."
+            QMessageBox.warning(self, "CAMotics unavailable", message)
+            return
+        try:
+            preview = prepare(code)
+        except ValueError as exc:
+            QMessageBox.warning(self, "CAMotics unavailable", str(exc))
+            return
+
+        warnings = []
         stop = errors(findings)
         if stop:
+            warnings.append(summary(findings) + "\n" +
+                            "\n".join(f"• Line {f.line}: {f.message}" for f in stop[:5]))
+        if preview.notice:
+            warnings.append(preview.notice)
+        if warnings:
             reply = QMessageBox.question(
-                self,
-                "Lint Errors",
-                f"{summary(findings)} found:\n\n" +
-                "\n".join([f"• Line {f.line}: {f.message}" for f in stop[:5]]) +
-                ("\n..." if len(stop) > 5 else "") +
-                "\n\nSimulate anyway?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            )
+                self, "CAMotics preview", "\n\n".join(warnings) + "\n\nStart CAMotics anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
             if reply != QMessageBox.StandardButton.Yes:
-                self.status.showMessage(f"❌ Sim cancelled: {summary(findings)}", 5000)
+                self.status.showMessage("CAMotics preview cancelled", 5000)
                 return
 
-        # Start CAMotics
-        self.status.showMessage("⚙️ Starting CAMotics...", 2000)
-        ok, msg = self.camotics.quick_sim(code)
-        
+        self.status.showMessage("Starting CAMotics...", 2000)
+        ok, msg = self.camotics.quick_sim(preview.text)
         if ok:
-            self.status.showMessage(f"✅ {msg}", 5000)
-        else:
-            self.status.showMessage(f"❌ {msg}", 5000)
-            QMessageBox.warning(self, "CAMotics Error", msg)
+            self.status.showMessage(msg, 5000)
+            return
 
-    # --- Save + VM Copy (Ctrl+Shift+S) ---
+        self.status.showMessage("CAMotics failed to start", 5000)
+        share = self.cfg.data.get("paths", {}).get("sim_share")
+        if not share:
+            QMessageBox.warning(self, "CAMotics Error", msg)
+            return
+        filename = datetime.now().strftime("sim_%Y%m%d_%H%M%S_%f.nc")
+        reply = QMessageBox.question(
+            self, "CAMotics failed to start",
+            f"{msg}\n\nCopy the original editor text to the VM share?\n{share}\n{filename}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if reply == QMessageBox.StandardButton.Yes:
+            self._copy_original_to_vm(code, filename)
+
     def save_and_vm(self):
-        """Ctrl+Shift+S: Saves and copies to VM share"""
+        """Ctrl+Shift+S explicitly copies the original editor text, even with findings."""
         code, findings = self._lint_editor()
         if findings:
-            self.status.showMessage(f"⚠️ {summary(findings)} — copied to VM anyway", 5000)
+            self._append_findings(findings)
+        filename = os.path.basename(self.current_file) if self.current_file else "live_test.nc"
+        self._copy_original_to_vm(code, filename)
 
-        # Determine filename
-        if self.current_file:
-            filename = os.path.basename(self.current_file)
-        else:
-            filename = "live_test.nc"
-        
+    def _copy_original_to_vm(self, code, filename):
         # Copy to VM
         self.status.showMessage("⚙️ Copying to VM...", 2000)
         ok, msg = self.camotics.save_and_copy_to_vm(code, filename)
@@ -1010,43 +1033,6 @@ class Main(QMainWindow):
         """SETTINGS Button → Open Settings Dialog"""
         dialog = SettingsDialog(self.cfg, parent=self)
         dialog.exec()
-
-    # --- Simulation Bridge (Legacy) ---
-    def action_send_to_sim(self):
-        """SEND 2 SIM Button (with File Dialog)"""
-        # Save temp file and launch CAMotics OR copy to VM share
-        tmp_dir = os.path.join(HERE, "_tmp")
-        try:
-            os.makedirs(tmp_dir, exist_ok=True)
-        except OSError as e:
-            msg = e.strerror if getattr(e, "strerror", None) else str(e)
-            QMessageBox.warning(self, "SIM Export Failed", f"Could not create temp directory:\n\n{msg}")
-            self.status.showMessage("❌ SIM export failed", 5000)
-            return
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        path = os.path.join(tmp_dir, f"sim_{ts}.nc")
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(self.editor.toPlainText())
-        except OSError as e:
-            msg = e.strerror if getattr(e, "strerror", None) else str(e)
-            QMessageBox.warning(self, "SIM Export Failed", f"Could not write file:\n{path}\n\n{msg}")
-            self.status.showMessage("❌ SIM export failed", 5000)
-            return
-        
-        ok, msg = self.camotics.launch(path)
-        if not ok:
-            # try share copy
-            ok2, msg2 = self.camotics.copy_to_share(path)
-            if ok2:
-                self._append_system_message(f"✅ File copied to VM share: {msg2}")
-                self.status.showMessage(f"✅ VM-Copy: {os.path.basename(msg2)}", 5000)
-            else:
-                self._append_assistant_message("VibeCNC", f"{msg} — Share failed: {msg2}", is_error=True)
-                self.status.showMessage("❌ Sim Error", 5000)
-        else:
-            self._append_system_message(f"✅ CAMotics started ({msg})")
-            self.status.showMessage("✅ CAMotics started", 5000)
 
     # --- Tool Integration Handlers ---
     def on_tool_right_click(self, position):

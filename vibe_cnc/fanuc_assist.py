@@ -3,6 +3,7 @@
 import re
 from collections import Counter
 
+from .fanuc_support import UNSUPPORTED_MODES
 from .fanuc_blocks import PROGRAM_END_CODES, code_only, read_blocks
 
 PLACEHOLDER = "> Write G71 for T2, depth 5.0 ..."
@@ -86,6 +87,10 @@ def _inventory(code, macros, tool_format):
             if number and number.isdigit():
                 argument = number.lstrip("0") or "0"
                 calls[f"{kind} {macros.address}{argument}"] += 1
+            else:
+                calls[kind] += 1
+        # An unsupported mode cannot be made safe by silently dropping its word.
+        calls.update(f"G{g}" for g in block.g_codes if g in UNSUPPORTED_MODES)
         # A bare G90 or G92 S2500 from another system is no box cycle.
         target = any(block.text(a) for a in "XZUW")
         cycles.update(f"G{g}" for g in block.g_codes

@@ -119,8 +119,23 @@ On macOS, use Command for the Ctrl shortcuts shown below.
 | Ctrl+Space | Suggest G/M codes, tools after `T` and macros after `M98 P` or `G65 P`. Use ↑/↓ to choose, Enter or Tab to insert, Esc to close |
 | Enter · Ctrl+Enter in the assist box | Analyse the editor · generate from the request |
 | Ctrl++ · Ctrl+- | Larger · smaller text |
-| F5 | Lint and open the program in CAMotics (optional, 3D) |
+| F5 or CAMOTICS 3D | Lint and request a [CAMotics preview](#camotics-preview) |
 | Ctrl+Shift+S | Lint and write the editor contents to the simulation share (`paths.sim_share`), even with findings. Use Ctrl+S separately to save the local file |
+
+### CAMotics preview
+
+F5 and the CAMOTICS 3D button run the same checks. A parser failure or a
+simulation limit blocks the preview. Other lint errors require confirmation.
+The FANUC profile also asks before approximating spindle commands. In the
+preview file it removes standalone `G50 S…` limits and changes `G96` to
+`G97`, keeping the S number as RPM. **Spindle behaviour differs from the
+original.** Ambiguous G50 blocks are refused. This preview is for simulation
+only and cannot translate a complete controller dialect.
+
+If CAMotics fails to launch and a VM share is configured, the app asks
+before copying the **original editor text** to a timestamped file there.
+The default is No. Declining a preview never triggers a copy. Ctrl+Shift+S
+remains a separate, explicit copy command.
 
 ## Configuration
 
@@ -212,8 +227,14 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
 
 ### Simulation limits
 
-- Only metric input is supported. Work coordinate labels do not translate
-  the toolpath into machine coordinates.
+- Simulation supports metric X/Z geometry. It stops before the first
+  executed block with inch input (`G20`), a different plane (`G17`, `G19`)
+  or an unresolved call (`G65`, `M98`). A limit inside a referenced contour
+  stops the entire cycle before its first pass. The plot identifies the
+  unsupported word and line. **The path, remaining stock and collision
+  results cover only the earlier moves.** Lint reports
+  `SIMULATION_INCOMPLETE` even for snippets and continues source checks.
+  Work coordinate labels do not translate the toolpath into machine coordinates.
 - G76 uses straight infeed. G74/G75 bottom relief is omitted. G73 spaces
   passes evenly.
 - The simulator skips G71/G72 calls requiring more than 1,000 roughing

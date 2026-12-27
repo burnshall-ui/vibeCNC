@@ -90,7 +90,7 @@ class PlaybackFrame:
     step: int | None = None
     interval_ms: int = 0
     glide_ms: int = 0
-    reason: Literal['pause', 'optional', 'single', 'end', 'eof'] | None = None
+    reason: Literal['pause', 'optional', 'single', 'end', 'eof', 'incomplete'] | None = None
     code: str | None = None
 
 
@@ -169,6 +169,10 @@ class PlaybackController:
         line = self.current_line + 1
         while line in self.analysis.toolpath.skipped:
             line += 1
+        limit = self.analysis.limit
+        if limit is not None and line >= limit.stop_before:
+            self.reset()
+            return PlaybackFrame(0, reason='incomplete')
         if line > len(self.lines):
             self.reset()
             return PlaybackFrame(0, reason='eof')

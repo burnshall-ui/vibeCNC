@@ -106,8 +106,10 @@ generation default, formatting examples and correction checks. Configured
 prompts and [shop policies](../policies.md) stay in place across profile
 changes. Review them when switching controls.
 
-For FANUC, a correction that loses a tool word (including the offset) or
-reduces the number of literal calls such as `G65 P9010` is rejected. This
+For FANUC, a correction that loses a tool word (including the offset),
+removes an unsupported mode such as `G20`, or reduces the number of literal
+calls such as `G65 P9010` is rejected. An incomplete simulation is a blocking
+lint error even for a snippet. This
 check compares the draft with each correction. It cannot detect a call
 missing from the original draft, evaluate macro variables or verify argument
 values. Check generated code manually before machine use.

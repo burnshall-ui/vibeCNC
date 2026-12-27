@@ -41,6 +41,12 @@ class LintEngine:
         analysis, lines, failure = self._parse(code, parsed)
         finds = self.rules.findings(lines, analysis, snippet, self.cards)
         if analysis is not None:
+            if analysis.limit is not None:
+                limit = analysis.limit
+                finds.append(Diagnostic(limit.line, ERROR, "SIMULATION_INCOMPLETE",
+                                        limit.message, token=limit.word,
+                                        hint="Stock and collision checks cover only earlier moves. "
+                                             "Review the unsupported operation manually."))
             if self.chuck_z is not None:
                 finds.extend(self._collisions(analysis))
             finds.extend(self.rules.clearance_findings(analysis, snippet))

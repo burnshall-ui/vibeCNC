@@ -1,8 +1,14 @@
 # Architecture review · 27 December 2026
 
 **Baseline** `d83c092` on local `main`. This is a review of the simulator.
-[PLAN.md](PLAN.md) remains the architecture plan. The changes below are
-proposals. No second controller has been chosen.
+[PLAN.md](PLAN.md) remains the architecture plan. The findings and diagrams
+below describe that baseline. No second controller has been chosen.
+
+**Follow-up for findings 1–3.** The app now stops at unsupported units,
+planes and unresolved calls. Playback, stock, lint and AI checks share the
+limit. F5 and the button now use the same [CAMotics preview](../README.md#camotics-preview).
+The operator chose a confirmation before any fallback copy to the VM
+share. The remaining findings are open.
 
 **Recommendation.** Keep the single desktop process, the profile registry
 and the shared lathe geometry. First make an incomplete simulation visible

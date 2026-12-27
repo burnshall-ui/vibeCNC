@@ -161,6 +161,62 @@ class OperatorPanelTests(PanelCase):
             sim.assert_called_with(PROGRAM)
             vm.assert_called_with(PROGRAM, "live_test.nc")
 
+    def test_button_and_f5_ask_before_copying_original_on_launch_failure(self):
+        win = self.window()
+        dialog = self.module.QMessageBox
+        yes, no = dialog.StandardButton.Yes, dialog.StandardButton.No
+        original = "N10G50S2500\nN20G96S150 (G96)\nM30"
+        win.editor.setPlainText(original)
+        with mock.patch.dict(win.cfg.data, paths={"sim_share": "mock-share"}), \
+                mock.patch.object(win.camotics, "quick_sim", return_value=(False, "no executable")) as launch, \
+                mock.patch.object(win.camotics, "save_and_copy_to_vm", return_value=(True, "ok")) as copy, \
+                mock.patch.object(win.linter, "run_all", return_value=[]) as lint, \
+                mock.patch.object(dialog, "question", side_effect=[yes, no, yes, yes]) as ask:
+            win.btnSim.click()
+            copy.assert_not_called()
+            win.quick_sim()
+            self.assertEqual(lint.call_count, 2)
+            self.assertEqual(launch.call_args_list, [mock.call("N10\nN20G97S150 (G96)\nM30")] * 2)
+            self.assertEqual(ask.call_count, 4)
+            self.assertIn("Approximate", ask.call_args_list[0].args[2])
+            self.assertIn("mock-share", ask.call_args_list[1].args[2])
+            self.assertTrue(all(call.args[-1] == no for call in ask.call_args_list))
+            copy.assert_called_once()
+            self.assertEqual(copy.call_args.args[0], original)
+            self.assertTrue(copy.call_args.args[1].endswith(".nc"))
+            self.assertEqual(win.editor.toPlainText(), original)
+
+    def test_preview_cancellation_or_incomplete_simulation_never_copies(self):
+        win = self.window()
+        dialog = self.module.QMessageBox
+        with mock.patch.object(win.camotics, "quick_sim") as launch, \
+                mock.patch.object(win.camotics, "save_and_copy_to_vm") as copy, \
+                mock.patch.object(dialog, "question", return_value=dialog.StandardButton.No) as ask, \
+                mock.patch.object(dialog, "warning") as warn:
+            win.editor.setPlainText("G96 S100")
+            win.quick_sim()
+            ask.assert_called_once()
+            for code in ("G20", "G17", "M98 P1", "G65 P9010", "G50 X50"):
+                win.editor.setPlainText(code)
+                win.btnSim.click()
+            self.assertEqual(warn.call_count, 5)
+            ask.assert_called_once()
+            launch.assert_not_called()
+            copy.assert_not_called()
+
+    def test_no_launch_fallback_without_configured_share(self):
+        win = self.window()
+        with mock.patch.dict(win.cfg.data, paths={"sim_share": ""}), \
+                mock.patch.object(win.camotics, "quick_sim", return_value=(False, "no executable")), \
+                mock.patch.object(win.camotics, "save_and_copy_to_vm") as copy, \
+                mock.patch.object(win.linter, "run_all", return_value=[]), \
+                mock.patch.object(self.module.QMessageBox, "question") as ask, \
+                mock.patch.object(self.module.QMessageBox, "warning") as warn:
+            win.quick_sim()
+            warn.assert_called_once()
+            ask.assert_not_called()
+            copy.assert_not_called()
+
     def test_declining_a_lint_error_cancels_only_quick_sim(self):
         win = self.window()
         dialog = self.module.QMessageBox
@@ -715,6 +771,21 @@ class PlaybackPanelTests(PanelCase):
     def step(self, win):
         win._sim_step()
         win.plotter._finish_glide()
+
+    def test_incomplete_playback_shows_a_persistent_plot_limit_until_reparse(self):
+        win = self.window()
+        for code in ("G20", "G00 X40\nG65 P42\nG00 X100"):
+            win.editor.setPlainText(code)
+            self.start(win)
+            self.assertFalse(win.plotter.limit_label.isHidden())
+            self.assertIn("Simulation incomplete", win.plotter.limit_label.text())
+            for _ in range(win.plotter.analysis.limit.stop_before):
+                self.step(win)
+            self.assertEqual(win.sim_state, "STOPPED")
+            self.assertIn("Simulation incomplete", win.status.currentMessage())
+            self.assertIn("Simulation incomplete", self.log(win)[-1])
+        win.plotter.set_gcode("G18 G21 G00 X42")
+        self.assertTrue(win.plotter.limit_label.isHidden())
 
     def test_macro_double_click_skips_invalid_calls_and_inserts_only_valid_words(self):
         win = self.window()

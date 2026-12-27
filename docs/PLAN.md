@@ -21,6 +21,11 @@ machine-specific behaviour on the Takisawa.
 2. [GCodeParser](../vibe_cnc/gcode_parser.py) reads FANUC blocks, follows
    modal state, expands cycles and records a completed `ProgramAnalysis`.
    All moves in a cycle carry the source line of its call.
+   [Execution limits](../vibe_cnc/fanuc_support.py) are checked before
+   applying the block or expanding a referenced contour. A snapshot with
+   `limit` retains all source blocks and only the known execution prefix.
+   The limit records both the unsupported source line and the first block
+   that cannot be executed. Plot, playback and lint use the same boundary.
 3. [Playback](../vibe_cnc/playback.py) indexes moves and tool changes by
    line. Its controller handles stops, cycle steps, seeking and speed.
    Qt drives the timers. The position display and plot share the same
@@ -71,9 +76,9 @@ code are optional. Severity follows the consequence.
 It lints the draft, then allows up to three corrections in the same
 conversation. Repeated findings, an unusable answer or a backend failure
 can stop the loop early. The deletion check compares cycle block counts,
-distinct T words including offsets, protected M-code counts, numeric macro
-calls by type and P number, and the presence of a program end against the
-draft. It cannot establish that the call order, arguments or effects are
+distinct T words including offsets, protected M-code counts, unsupported
+modes, macro calls by type and literal P number, and the presence of a
+program end against the draft. It cannot establish that the call order, arguments or effects are
 equivalent. Rejections count against the limit. The verifier
 chooses the eligible attempt with the fewest errors, breaking ties by
 warning count. The operator chooses what to put in the editor.
@@ -239,7 +244,7 @@ Paths are relative to [vibe_cnc/](../vibe_cnc/) unless linked elsewhere.
 | Macros | `fanuc_macros.py` interprets M98/G65 and P numbers from [macros.json](../tools/macros.json). | Check editing, filtering and insertion separately from execution support. |
 | Display | `readout.py` interprets G20, G96, G98 and M05 and maps move purposes to G words. `dro_panel.py` lists motion codes. The main window labels M01. | Supply compatible modal values or adapt the display. Verify speed, feed, units and optional stops. |
 | AI and verification | `fanuc_assist.py` selects FANUC defaults, reference words, examples and the draft inventory. The shared loop expects a single fenced program and accepts protected M codes from the linter. | Review default and saved prompts, [shop rules](../policies.md), snippet boundaries and deletion checks together. |
-| Simulation export | `camotics_bridge.py` removes some G50 limits and rewrites G96 to G97 for CAMotics. The VM copy writes the original text. | Verify each destination independently. These substitutions do not translate an entire dialect. |
+| Simulation export | [fanuc_export.py](../vibe_cnc/fanuc_export.py) prepares the preview and describes spindle approximations for confirmation. Both launch paths share one handler. VM copies always use the original text and require explicit action. | Verify each destination independently. These substitutions do not translate an entire dialect. |
 | Evaluation | [Review mutations](../evals/review_eval.py), [generation tasks](../evals/generate_eval.py), [programs](../programs/) and [fixtures](../tests/fixtures/) exercise the current profile. | Keep these as FANUC regressions and add independent cases for each new profile. |
 
 ### What can stay shared

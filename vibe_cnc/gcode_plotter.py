@@ -2,7 +2,7 @@
 
 import math
 import time
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QMenu
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QMenu, QLabel
 from PyQt6.QtCore import QTimer, pyqtSignal, Qt
 from PyQt6.QtGui import QCursor
 import matplotlib
@@ -126,6 +126,11 @@ class ToolpathPlotWidget(QWidget):
         # Layout
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.limit_label = QLabel()
+        self.limit_label.setWordWrap(True)
+        self.limit_label.setStyleSheet("color: #FFCC88; background: #422516; padding: 5px;")
+        self.limit_label.hide()
+        layout.addWidget(self.limit_label)
         layout.addWidget(self.canvas)
 
         self._draw_empty()
@@ -493,6 +498,8 @@ class ToolpathPlotWidget(QWidget):
         self.live_max_line = None
         self.live_step = None
         self.analysis = analysis
+        self.limit_label.setText(analysis.limit.message if analysis.limit else "")
+        self.limit_label.setVisible(analysis.limit is not None)
         self.toolpath = analysis.toolpath
         self._collisions = analysis.collisions
         self.playback = PlaybackIndex(self.toolpath)

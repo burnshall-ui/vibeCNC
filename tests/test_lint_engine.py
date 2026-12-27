@@ -40,6 +40,34 @@ def rules(findings, rule):
     return [f for f in findings if f.rule == rule]
 
 
+class IncompleteAnalysisTests(unittest.TestCase):
+    def test_metric_header_cannot_hide_unsupported_execution(self):
+        cfg = make_cfg(**SHOP_HEADER, protected_m_codes=[62])
+        cfg.data["machine"] = {"chuck_z_limit": -100}
+        engine = LintEngine(cfg)
+        prefix = "G18 G21 G40 G80 G97 G54\nG99 S800 M03\nG00 X40 Z2\n"
+        for word in ("G20 G01 Z-5 F0.1", "G17 G02 X44 Z2 I1 K0", "G19 G02 X44 Z2 I1 K0",
+                     "G65 P9010 T0512 F123 S456", "M98 P1000"):
+            for snippet in (False, True):
+                with self.subTest(word=word, snippet=snippet):
+                    code = prefix + word + "\nG00 X200 Z200\n(M62)\nM30"
+                    found = engine.run_all(code, snippet=snippet)
+                    self.assertEqual([(d.line, d.rule, d.severity) for d in found],
+                                     [(4, "SIMULATION_INCOMPLETE", "ERROR"),
+                                      (6, "PROTECTED_M_CODE", "ERROR")])
+            self.assertFalse(is_lint_clean(engine.run_all(word, snippet=True)))
+        metric = engine.run_all(prefix + "G01 Z-127 F0.1\nG00 X200 Z200\nM30")
+        self.assertEqual([d.line for d in rules(metric, "CHUCK_COLLISION")], [4, 5])
+
+    def test_checks_before_limit_and_source_findings_survive(self):
+        cfg = make_cfg()
+        cfg.data["machine"] = {"chuck_z_limit": -5}
+        found = LintEngine(cfg).run_all("G00 X20 Z-10\nG20\nG76 P1.5")
+        self.assertEqual([d.line for d in rules(found, "CHUCK_COLLISION")], [1])
+        self.assertTrue(rules(found, "DECIMAL_POINT"))
+        self.assertTrue(rules(found, "PROGRAM_END"))
+
+
 class ProfileRulesTests(unittest.TestCase):
     def test_profile_selects_rules_and_program_end_but_collision_check_is_shared(self):
         from dataclasses import replace
@@ -363,7 +391,7 @@ class LeadInTests(unittest.TestCase):
 
     def test_first_move_including_the_enabling_line(self):
         self.assertEqual(self.found("G42 G00 X20"), [(1, "TNR_LEADIN_RAPID")])
-        self.assertEqual(self.found("G41\n(G01 X1)\n\n\n\n\nG65 X2\nW2"),
+        self.assertEqual(self.found("G41\n(G01 X1)\n\n\n\n\nG04 X2\nW2"),
                          [(8, "TNR_LEADIN_RAPID")])
         self.assertEqual(self.found("G42\nG02 U4 R2"), [(2, "TNR_LEADIN_ARC")])
         self.assertFalse(self.found("G42 G01 X20\nG02 Z-2 R2"))
