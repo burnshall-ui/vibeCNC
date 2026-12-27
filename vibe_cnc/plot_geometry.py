@@ -1,10 +1,39 @@
 """Geometry for the lathe view, with Z horizontal and diameter X vertical."""
 
+import math
 from dataclasses import dataclass
 from itertools import chain
 
-from .arc_geometry import arc_extrema
-from .ir import Arc, Move, Toolpath
+from .arc_geometry import arc_extrema, distance_to_arc
+from .ir import Arc, Move, Point, Toolpath
+
+
+def _distance_to_segment(move: Move, point: Point) -> float:
+    """Project onto the segment in radius space, clamping at both ends."""
+    x, z = move.start
+    dr, dz = (move.end[0] - x) / 2., move.end[1] - z
+    pr, pz = (point[0] - x) / 2., point[1] - z
+    length_sq = dr * dr + dz * dz
+    t = min(1., max(0., (pr * dr + pz * dz) / length_sq)) if length_sq else 0.
+    return math.hypot(pr - t * dr, pz - t * dz)
+
+
+def closest_line(path: Toolpath, point: Point, live_line: int | None = None) -> int | None:
+    """Pick a visible path or tool marker. Faint future moves are visible too."""
+    best = math.inf
+    line = None
+    for change in path.tool_changes:
+        if live_line is None or change.line <= live_line:
+            distance = math.hypot((point[0] - change.at[0]) / 2., point[1] - change.at[1])
+            if distance < best:
+                best, line = distance, change.line
+    offsets = (m for m in path.compensated if live_line is None or m.line <= live_line)
+    for move in chain(path.moves, offsets):
+        distance = (distance_to_arc(move, point) if isinstance(move, Arc)
+                    else _distance_to_segment(move, point))
+        if distance < best:
+            best, line = distance, move.line
+    return line
 
 
 def fit_bounds(path: Toolpath, collisions, mirror: bool):

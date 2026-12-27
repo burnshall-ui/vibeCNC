@@ -494,6 +494,31 @@ class PlotViewTests(unittest.TestCase):
 
         self.assertEqual(widget.highlight_artist.get_color(), COLORS['WHITE'])
 
+    def test_selecting_an_arc_or_thread_shows_its_endpoint(self):
+        widget = self.plotter("G00 X30. Z0.\nG03 X40. Z-5. R5.\nG32 Z-20. F1.")
+        self.assertEqual(widget._find_closest_line(38., -2.), 2)
+        for line, z in ((2, -5.), (3, -20.)):
+            widget.highlight_line(line)
+            self.assertIsNotNone(widget.highlight_artist)
+            self.assertTrue(widget.highlight_artist.get_visible())
+            self.assertEqual(widget.highlight_artist.get_xdata()[0], z)
+            self.assertEqual(widget.highlight_artist.get_ydata()[0], 40.)
+
+    def test_dragging_keeps_the_grabbed_point_under_the_pointer(self):
+        from matplotlib.backend_bases import MouseEvent
+        widget = self.plotter(self.PART)
+        canvas = widget.canvas
+        start = widget.ax.transData.transform((-10., 20.))
+        widget._on_mouse_press(MouseEvent('button_press_event', canvas, *start, button=1))
+        for dx, dy in ((15, 10), (30, 20), (35, 18)):
+            pointer = start + (dx, dy)
+            event = MouseEvent('motion_notify_event', canvas, *pointer, button=1)
+            widget._on_mouse_move(event)
+            actual = widget.ax.transData.transform((-10., 20.))
+            for expected, drawn in zip(pointer, actual):
+                self.assertAlmostEqual(expected, drawn, delta=0.01)
+        widget._on_mouse_release(MouseEvent('button_release_event', canvas, *pointer, button=1))
+
     def test_a_click_picks_the_nearest_point_as_it_is_drawn(self):
         widget = self.plotter("G00 X30. Z0.\nG01 X38. Z-5. F0.2")
 

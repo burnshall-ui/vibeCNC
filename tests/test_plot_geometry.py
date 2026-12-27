@@ -3,13 +3,33 @@ import unittest
 from dataclasses import replace
 
 from vibe_cnc.arc_geometry import arc_extrema
-from vibe_cnc.ir import Arc, Move, Stock, Toolpath
-from vibe_cnc.plot_geometry import fit_bounds, fit_limits, stock_profile
+from vibe_cnc.ir import Arc, Move, Stock, ToolChange, Toolpath
+from vibe_cnc.plot_geometry import closest_line, fit_bounds, fit_limits, stock_profile
 from vibe_cnc.stock_model import StockModel
 
 
 class PlotGeometryTests(unittest.TestCase):
     quarter = Arc(1, (30., 0.), (40., -5.), (30., -5.), 5., False)
+
+    def test_click_follows_the_programmed_sweep_in_radius_space(self):
+        other = Move(2, (38., -5.), (38., -50.), 'thread')
+        point = (36., -9.)  # on the long arc, away from the short arc
+        self.assertEqual(closest_line(Toolpath((self.quarter, other)), point), 2)
+        long = replace(self.quarter, clockwise=True)
+        self.assertEqual(closest_line(Toolpath((long, other)), point), 1)
+        full = replace(self.quarter, end=self.quarter.start)
+        self.assertEqual(closest_line(Toolpath((full, other)), point), 1)
+
+    def test_click_compares_entire_segments_and_only_visible_markers(self):
+        path = Toolpath(moves=(Move(1, (20., 0.), (20., -100.), 'finish'),
+                               Move(2, (24., -50.), (24., -50.), 'rapid')),
+                        compensated=(Move(3, (20., -51.), (30., -51.), 'comp'),),
+                        tool_changes=(ToolChange(4, 5, (20., -50.)),))
+        self.assertEqual(closest_line(path, (20., -50.), 1), 1)
+        self.assertEqual(closest_line(path, (20., -50.)), 4)
+        self.assertEqual(closest_line(path, (24., -51.), 2), 2)
+        self.assertEqual(closest_line(path, (24., -51.), 3), 3)
+        self.assertIsNone(closest_line(Toolpath(), (0., 0.)))
 
     def test_short_arc_excludes_the_rest_of_the_circle(self):
         self.assertEqual(set(arc_extrema(self.quarter)), {(30., 0.), (40., -5.)})

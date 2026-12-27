@@ -108,6 +108,19 @@ def sample_arc(arc, steps: int = ARC_SAMPLE_STEPS) -> list:
     return points
 
 
+def distance_to_arc(arc, point) -> float:
+    """Shortest distance in mm from an (X diameter, Z) point to the swept arc."""
+    x, z = point
+    cx, cz = arc.centre
+    dr, dz = (x - cx) / 2., z - cz
+    angle = math.degrees(math.atan2(dz, dr))
+    start, _ = arc_thetas(arc)
+    if (angle - start) % 360 <= arc_sweep(arc):
+        return abs(math.hypot(dr, dz) - arc.radius)
+    # The closest point on the circle falls outside this arc.
+    return min(math.hypot((x - px) / 2., z - pz) for px, pz in (arc.start, arc.end))
+
+
 def arc_extrema(arc):
     """Endpoints and axis extrema on the swept arc, in (X diameter, Z)."""
     yield arc.start

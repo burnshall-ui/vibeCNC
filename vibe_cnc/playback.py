@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from itertools import groupby
 from typing import Literal
 
-from .ir import ProgramAnalysis, ToolChange, Toolpath
+from .ir import Point, ProgramAnalysis, ToolChange, Toolpath
 
 LINE_MS = 200
 SINGLE_BLOCK_MS = 500
@@ -41,12 +41,21 @@ class PlaybackIndex:
     """Moves are in source order. A cycle's moves all share its call line."""
 
     def __init__(self, path: Toolpath):
+        self.moves = path.moves
         self.lines = tuple(move.line for move in path.moves)
         self.tools = ToolChangeIndex(path)
 
     def indices(self, line: int) -> range:
         """Zero-based indices of the moves in a one-based source line."""
         return range(bisect_left(self.lines, line), bisect_right(self.lines, line))
+
+    def line_end(self, line: int) -> Point | None:
+        """Cursor position after this line, including arcs and entire cycles."""
+        span = self.indices(line)
+        if span:
+            return self.moves[span.stop - 1].end
+        change = self.tools.change_at(line)
+        return change.at if change and change.line == line else None
 
     def reached(self, line: int | None, step: int | None = None) -> int:
         """Move count at the requested position, including any pending glide."""

@@ -22,7 +22,7 @@ from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
 from vibe_cnc.plot_stock import draw_blank, draw_material
-from vibe_cnc.plot_geometry import fit_bounds, fit_limits
+from vibe_cnc.plot_geometry import closest_line, fit_bounds, fit_limits
 from vibe_cnc.stock_model import StockPlayback, body_for
 from vibe_cnc.plot_tools import ToolLayer, draw_tool_changes
 
@@ -729,24 +729,12 @@ class GCodePlotterWidget(QWidget):
                 self.highlight_artist.set_visible(False)
             return
 
-        # The end of the line's first rapid, or else of its first straight cut.
-        target_pos = None
-        for purpose in ('rapid', 'cut'):
-            target_pos = next((move.end for move in self.toolpath.moves
-                               if isinstance(move, Move) and move.purpose == purpose
-                               and move.line == self.current_line), None)
-            if target_pos:
-                break
-
-        # During a playback the ring follows the move being drawn, rather than
-        # sitting on the first move of the line for the whole cycle.
-        if self.live_max_line is not None and self.current_line == self.live_max_line:
-            target_pos = self._tool_point() or target_pos
-
-        # Check tool changes
-        if not target_pos:
-            target_pos = next((tc.at for tc in self.toolpath.tool_changes
-                               if tc.line == self.current_line), None)
+        if self.live_max_line == 0:
+            target_pos = None
+        elif self.current_line == self.live_max_line:
+            target_pos = self._tool_point()
+        else:
+            target_pos = self.playback.line_end(self.current_line)
 
         if target_pos:
             # Create marker or update position
@@ -771,30 +759,7 @@ class GCodePlotterWidget(QWidget):
         if self.toolpath is None:
             return None
 
-        min_dist = float('inf')
-        closest_line = None
-
-        # Distances are measured as drawn: X is a diameter, so it counts half.
-        # The end of every straight move, rapids first, as they were searched.
-        straight = [move for move in self.toolpath.moves if isinstance(move, Move)]
-        for purpose in ('rapid', 'cut', 'finish', 'thread'):
-            for move in straight:
-                if move.purpose != purpose:
-                    continue
-                x2, z2 = move.end
-                dist = math.sqrt(((x2 - click_x) / 2)**2 + (z2 - click_z)**2)
-                if dist < min_dist:
-                    min_dist = dist
-                    closest_line = move.line
-
-        # Check tool changes
-        for tc in self.toolpath.tool_changes:
-            dist = math.sqrt(((tc.at[0] - click_x) / 2)**2 + (tc.at[1] - click_z)**2)
-            if dist < min_dist:
-                min_dist = dist
-                closest_line = tc.line
-
-        return closest_line
+        return closest_line(self.toolpath, (click_x, click_z), self.live_max_line)
 
     def _on_scroll(self, event):
         """Mouse wheel zoom event"""
@@ -926,25 +891,15 @@ class GCodePlotterWidget(QWidget):
 
         # Perform pan (only if pan mode active)
         if self._is_panning:
-            # Calculate displacement
-            dx = event.xdata - self._pan_start[0]
-            dz = event.ydata - self._pan_start[1]
-
-            # Shift plot
-            xlim = self.ax.get_xlim()
-            ylim = self.ax.get_ylim()
-
-            new_xlim = (xlim[0] - dx, xlim[1] - dx)
-            new_ylim = (ylim[0] - dz, ylim[1] - dz)
-
-            self.ax.set_xlim(new_xlim)
-            self.ax.set_ylim(new_ylim)
-            self._last_xlim = new_xlim
-            self._last_ylim = new_ylim
-            self._manual_zoom = True  # User shifted manually
-
-            # Update pan start for smooth shifting
-            self._pan_start = (event.xdata, event.ydata)
+            # Keep the original data point anchored to the cursor. Each new
+            # event already uses the shifted axes from the previous event.
+            dz = event.xdata - self._pan_start[0]
+            dx = event.ydata - self._pan_start[1]
+            self._last_xlim = tuple(z - dz for z in self.ax.get_xlim())
+            self._last_ylim = tuple(x - dx for x in self.ax.get_ylim())
+            self.ax.set_xlim(self._last_xlim)
+            self.ax.set_ylim(self._last_ylim)
+            self._manual_zoom = True
 
             self._invalidate()
             self.canvas.draw_idle()
