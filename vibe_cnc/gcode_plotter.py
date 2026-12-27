@@ -1,7 +1,6 @@
 # gcode_plotter.py — 2D workpiece visualization for Fanuc lathes
 import math
 import time
-import numpy as np
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QMenu
 from PyQt6.QtCore import QTimer, pyqtSignal, Qt
 from PyQt6.QtGui import QCursor
@@ -23,6 +22,7 @@ from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
+from vibe_cnc.plot_stock import draw_blank, draw_material
 from vibe_cnc.plot_geometry import fit_bounds, fit_limits
 from vibe_cnc.stock_model import StockPlayback, body_for
 from vibe_cnc.tool_shape import (
@@ -58,17 +58,6 @@ GHOST_ALPHA = 0.28
 # Chords an arc ahead of the playback is drawn with.
 ARC_CHORDS = 24
 
-# The part: a hatched section above the centre line, the turned surface below.
-SECTION_FILL = '#3A4350'
-SECTION_HATCH = '#4C5666'
-SECTION_EDGE = '#D5DCE5'
-VIEW_EDGE = '#B9C2CE'
-BLANK_EDGE = '#5A626E'
-STEEL = np.array([0.47, 0.52, 0.58])
-# A step in diameter this big (mm) is a shoulder, drawn as a line across the
-# view. Smaller ones are the slices of a chamfer or a radius.
-SHOULDER_MIN = 1.0
-
 # The tool, where the playback has it: holder, insert with a yellow edge, the
 # screw that holds it; a grooving blade in its holder; or the drill.
 HOLDER_FILL = '#343B45'
@@ -80,55 +69,6 @@ DRILL_FILL = '#3A414B'
 
 # A datum mark: a circle with two opposite quarters filled.
 ORIGIN_MARK = Path.make_compound_path(Path.wedge(0, 90), Path.wedge(180, 270))
-
-
-def _segments(points, mirror=False):
-    """A polyline of (X, Z) points as ((z, x), (z, x)) segments.
-
-    Stretches that lie on the centre line are left out: that is where the
-    section ends, and the centre line is drawn there already.
-    """
-    sign = -1.0 if mirror else 1.0
-    return [((z0, sign * x0), (z1, sign * x1))
-            for (x0, z0), (x1, z1) in zip(points, points[1:])
-            if not (x0 == 0.0 and x1 == 0.0)]
-
-
-def _turned_surface(model, rows=120, columns=600):
-    """The lower half of the part as an RGBA image, lit like turned steel.
-
-    Each column is a slice of the model, each row a diameter from the centre
-    line down to the blank's. A slice is a cylinder seen side on: its surface
-    faces the viewer at the centre line and turns away towards the edge, so
-    the light it catches follows the height over its radius.
-
-    At most `columns` slices are sampled: the edges are drawn exactly on top,
-    and finer shading costs time on every playback step without showing.
-    """
-    every = max(1, math.ceil(len(model.outer) / columns))
-    outer = np.asarray(model.outer[::every], dtype=float)
-    solid = outer > np.asarray(model.inner[::every], dtype=float) + 1e-9
-    reach = np.where(solid & (outer > 0.0), 2.0 * outer, 0.0)[None, :]
-    height = np.linspace(0.0, -model.diameter, rows)[:, None]
-    inside = (height >= -reach) & (reach > 0.0)
-    t = np.clip(height / np.where(reach > 0.0, reach, 1.0), -1.0, 0.0)
-    facing = np.sqrt(1.0 - t * t)
-
-    light = np.array([-0.62, 0.78]) / np.hypot(-0.62, 0.78)
-    half = light + np.array([0.0, 1.0])
-    half /= np.hypot(*half)
-    diffuse = np.clip(t * light[0] + facing * light[1], 0.0, 1.0)
-    shine = np.clip(t * half[0] + facing * half[1], 0.0, 1.0) ** 28
-    rim = np.exp(-((t + 0.93) / 0.05) ** 2)
-    # Turning marks: a faint grain along Z, the same every time it is drawn.
-    grain = 1.0 + 0.022 * np.convolve(np.random.default_rng(7).normal(0, 1, outer.size),
-                                      np.ones(4) / 4, mode='same')
-
-    colour = STEEL * (0.10 + 0.62 * diffuse)[..., None] * grain[None, :, None]
-    colour += (1.0 - diffuse)[..., None] * np.array([0.0, 0.010, 0.035])
-    colour += shine[..., None] * np.array([0.90, 0.94, 1.0]) * 0.34
-    colour += rim[..., None] * np.array([0.55, 0.62, 0.70]) * 0.22
-    return np.dstack([np.clip(colour, 0.0, 1.0), inside.astype(float)])
 
 
 class GCodePlotterWidget(QWidget):
@@ -182,7 +122,6 @@ class GCodePlotterWidget(QWidget):
         self._move_of = {}  # id() of a straight Move -> its order index
         # What is left of the blank, move by move. Rebuilt after every parse.
         self._stock_playback = None
-        self._stock_cache = None  # (key, shapes) of the stock last drawn
         self._drill_lines = frozenset()  # Lines whose cuts a drill makes
         # Half section: the part's view drawn below the centre line too. It
         # doubles the height the part needs; the right-click menu turns it off.
@@ -371,116 +310,6 @@ class GCodePlotterWidget(QWidget):
                                              angle=0, theta1=90.0 - theta2,
                                              theta2=90.0 - theta1, **style))
 
-    def _draw_blank(self):
-        """The blank as it came, dashed: part of the static layer.
-
-        What has been cut away shows where it was; the material left is drawn
-        over it in the scene layer, by _sync_stock.
-        """
-        stock = self.toolpath.stock if self.toolpath is not None else None
-        if not stock:
-            return
-        z_back = stock.z_front - stock.length
-        diameter = stock.diameter
-        blank = dict(linewidth=0.8, linestyle=(0, (4, 3)), edgecolor=BLANK_EDGE,
-                     facecolor=(1.0, 1.0, 1.0, 0.03), zorder=0.6)
-        # The upper half of the section, with the centre line as its bottom
-        # edge -- the way the control draws a turned part.
-        self.ax.add_patch(patches.Rectangle((z_back, 0.0), stock.length, diameter,
-                                            gid='stock', **blank))
-        if self.mirror:
-            self.ax.add_patch(patches.Rectangle((z_back, -diameter), stock.length,
-                                                diameter, gid='stock_view', **blank))
-        # At the far end, clear of the rapids that arrive at the front face.
-        self.ax.text(z_back, diameter, f" STOCK Ø{diameter:g} × {stock.length:g}",
-                     ha='left', va='bottom', color=LABEL, fontsize=7, clip_on=True)
-
-    def _stock_shapes(self, model) -> dict:
-        """What the section and the view are drawn from, for this state of the stock.
-
-        Kept until the material changes. A playback redraws on every move, and
-        most moves -- rapids, retracts, moves in the air -- cut nothing.
-        """
-        key = (id(model), hash(tuple(model.outer)), hash(tuple(model.inner)))
-        if self._stock_cache is not None and self._stock_cache[0] == key:
-            return self._stock_cache[1]
-
-        outlines, section, view, hidden = [], [], [], []
-        for first, stop in model.pieces():
-            outer = model.edge('outer', first, stop)
-            inner = model.edge('inner', first, stop)
-            outlines.append([(z, x) for x, z in outer + inner[::-1]])
-            section += _segments(outer) + _segments(inner)
-            view += _segments(outer, mirror=True)
-            hidden += _segments(inner, mirror=True)
-            # The back face and the front face: from the bore to the outside
-            # in the section, from the centre line in the view.
-            for i in (0, -1):
-                z = outer[i][1]
-                section.append(((z, inner[i][0]), (z, outer[i][0])))
-                view.append(((z, 0.0), (z, -outer[i][0])))
-        # A shoulder is the edge of a face, seen side on: a line across the
-        # whole half, not only the step.
-        radii, cores = model.outer, model.inner
-        for i in range(len(radii) - 1):
-            if (2.0 * abs(radii[i + 1] - radii[i]) > SHOULDER_MIN
-                    and radii[i] > cores[i] and radii[i + 1] > cores[i + 1]):
-                z = model.z_back + (i + 1) * model.cell
-                view.append(((z, 0.0), (z, -2.0 * max(radii[i], radii[i + 1]))))
-
-        shapes = {'outlines': outlines, 'section': section, 'view': view,
-                  'hidden': hidden, 'surface': None}
-        self._stock_cache = (key, shapes)
-        return shapes
-
-    def _add_shape(self, patch):
-        """Adds a patch without matplotlib working out data limits from it.
-
-        That costs milliseconds on an outline of thousands of points, and the
-        view is framed by _fit_view anyway.
-        """
-        return self.ax.add_artist(patch)
-
-    def _draw_section(self, shapes) -> list:
-        """The material left, above the centre line, as a hatched section."""
-        artists = []
-        for xy in shapes['outlines']:
-            artists.append(self._add_shape(patches.Polygon(
-                xy, closed=True, facecolor=SECTION_FILL, edgecolor='none',
-                zorder=0.65, gid='material')))
-            # The hatching on a patch of its own: its colour is the patch's
-            # edge colour, and this one has no edge to draw.
-            artists.append(self._add_shape(patches.Polygon(
-                xy, closed=True, facecolor='none', edgecolor=SECTION_HATCH,
-                linewidth=0, hatch='////', zorder=0.66)))
-        artists.append(self.ax.add_collection(
-            LineCollection(shapes['section'], colors=SECTION_EDGE, linewidths=1.1, zorder=0.7),
-            autolim=False))
-        return artists
-
-    def _draw_view(self, model, shapes) -> list:
-        """The material left, below the centre line, as the turned surface.
-
-        Lit as a cylinder seen from the front. The bore is hidden in a view,
-        so it is drawn dashed, the way a drawing shows a hidden edge.
-        """
-        if shapes['surface'] is None:
-            shapes['surface'] = _turned_surface(model)
-        image = self.ax.imshow(shapes['surface'],
-                               extent=(model.z_back, model.z_front, -model.diameter, 0.0),
-                               origin='upper', aspect='auto', interpolation='bilinear',
-                               zorder=0.62)
-        image.set_gid('view')
-        artists = [image, self.ax.add_collection(
-            LineCollection(shapes['view'], colors=VIEW_EDGE, linewidths=0.9, zorder=0.7),
-            autolim=False)]
-        if shapes['hidden']:
-            artists.append(self.ax.add_collection(
-                LineCollection(shapes['hidden'], colors=VIEW_EDGE, linewidths=0.8,
-                               linestyles=(0, (3, 2)), alpha=0.55, zorder=0.7),
-                autolim=False))
-        return artists
-
     def _draw_tool_changes(self, shown) -> list:
         """Marks where each tool change happens, one label per position.
 
@@ -549,7 +378,7 @@ class GCodePlotterWidget(QWidget):
     def _draw_scene(self) -> bool:
         """Clears the axes and builds every layer for the program as parsed.
 
-        Returns whether the program has any path to draw.
+        Return whether the program has a path or blank to draw.
         """
         self._stop_glide()
         self.ax.clear()
@@ -563,7 +392,7 @@ class GCodePlotterWidget(QWidget):
         self.highlight_artist = None  # Invalid after clear() - will be recreated
         self._setup_plot()
 
-        self._draw_blank()
+        draw_blank(self.ax, self.toolpath.stock, self.mirror, LABEL)
         self._draw_chuck()
         self._put('centre', [self.ax.axhline(0.0, color=CENTRE_LINE, linewidth=0.8,
                                              linestyle=(0, (14, 3, 2, 3)), zorder=0.8)])
@@ -576,7 +405,7 @@ class GCodePlotterWidget(QWidget):
             collection.set_animated(True)
         self._sync_scene()
 
-        return bool(self.toolpath.moves or self.toolpath.compensated)
+        return bool(self.toolpath.moves or self.toolpath.compensated or self.toolpath.stock)
 
     def _put(self, key, artists):
         """Files artists in the scene layer under `key`."""
@@ -700,15 +529,14 @@ class GCodePlotterWidget(QWidget):
         model = self._stock_playback.at(self._moves_reached())
         if model is None:
             return
-        shapes = self._stock_shapes(model)
-        if shapes is self._stock_drawn:
+        # The model changes in place, and most moves leave it untouched.
+        # Compare actual profiles so a cache hit cannot hide a cut.
+        profile = (tuple(model.outer), tuple(model.inner))
+        if profile == self._stock_drawn:
             return
         self._drop('stock')
-        artists = self._draw_section(shapes)
-        if self.mirror:
-            artists += self._draw_view(model, shapes)
-        self._put('stock', artists)
-        self._stock_drawn = shapes
+        self._put('stock', draw_material(self.ax, model, self.mirror))
+        self._stock_drawn = profile
 
     def _draw_origin(self) -> list:
         """The programmed zero, as a drawing marks a datum."""
@@ -743,7 +571,6 @@ class GCodePlotterWidget(QWidget):
         # Straight collisions refer to the original move by identity.
         self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)
                          if isinstance(move, Move)}
-        self._stock_cache = None
         self._stock_playback = StockPlayback(self.toolpath, self.analysis.tool_items,
                                              changes=self.playback.tools)
         self._drill_lines = self._lines_drilled()

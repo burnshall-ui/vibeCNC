@@ -4,7 +4,8 @@ from dataclasses import replace
 
 from vibe_cnc.arc_geometry import arc_extrema
 from vibe_cnc.ir import Arc, Move, Stock, Toolpath
-from vibe_cnc.plot_geometry import fit_bounds, fit_limits
+from vibe_cnc.plot_geometry import fit_bounds, fit_limits, stock_profile
+from vibe_cnc.stock_model import StockModel
 
 
 class PlotGeometryTests(unittest.TestCase):
@@ -46,3 +47,22 @@ class PlotGeometryTests(unittest.TestCase):
         self.assertEqual(fit_limits((-101., 0., 0., 40.), *old), old)
         self.assertEqual(fit_limits((0., 100., 0., 40.), *old)[0], (-10., 110.))
         self.assertEqual(fit_limits((-10., 0., 0., 40.), *old)[0], (-15., 5.))
+
+
+class StockProfileTests(unittest.TestCase):
+    def test_bore_and_shoulder_use_diameters_on_both_sides_of_the_axis(self):
+        model = StockModel(Stock(40., 0.04, 0.))
+        model.outer[:] = [20., 15.]
+        model.inner[:] = [4., 4.]
+        profile = stock_profile(model)
+        self.assertIn(((-0.04, 8.), (0., 8.)), profile.section)
+        self.assertEqual(profile.hidden, [((-0.04, -8.), (0., -8.))])
+        self.assertIn(((-0.02, 0.), (-0.02, -40.)), profile.view)
+        self.assertIn((0., 30.), profile.outlines[0])
+
+    def test_removed_slice_separates_pieces(self):
+        model = StockModel(Stock(40., 0.06, 0.))
+        model.outer[1] = 0.
+        profile = stock_profile(model)
+        self.assertEqual(len(profile.outlines), 2)
+        self.assertEqual(profile.hidden, [])

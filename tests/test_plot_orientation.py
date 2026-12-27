@@ -234,6 +234,25 @@ class PlotViewTests(unittest.TestCase):
                           blank.get_width(), blank.get_height()),
                          (-50.0, 0.0, 50.0, 40.0))
 
+    def test_a_blank_can_be_inspected_before_the_first_move_is_written(self):
+        widget = self.plotter("(STOCK D40 L50)")
+        self.assertEqual(len(self.stock_patches(widget)), 1)
+        self.assertTrue(self.solid(widget, -25., 35.))
+        self.assertLessEqual(widget.ax.get_xlim()[0], -50.)
+        self.assertEqual(len(widget.ax.images), 1)
+        widget.set_mirror(False)
+        self.assertFalse(widget.ax.images)
+        self.assertTrue(self.solid(widget, -25., 35.))
+        widget.set_gcode("")
+        self.assertFalse(self.stock_patches(widget))
+
+    def test_short_blanks_keep_one_surface_column_per_model_slice(self):
+        for length, cells in (("0.01", 1), ("0.03", 2), ("0.05", 3)):
+            with self.subTest(length=length):
+                widget = self.plotter(f"(STOCK D40 L{length})\nG00 X50. Z1.")
+                surface, = widget.ax.images
+                self.assertEqual(surface.get_array().shape[1], cells)
+
     def test_without_a_stock_comment_no_blank_is_drawn(self):
         self.assertEqual(self.stock_patches(self.plotter(self.PART)), [])
 

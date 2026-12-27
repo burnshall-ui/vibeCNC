@@ -1,5 +1,6 @@
-"""Automatic framing for the lathe view, with Z horizontal and diameter X vertical."""
+"""Geometry for the lathe view, with Z horizontal and diameter X vertical."""
 
+from dataclasses import dataclass
 from itertools import chain
 
 from .arc_geometry import arc_extrema
@@ -51,3 +52,56 @@ def fit_limits(bounds, previous_z, previous_x):
     # Ten units of diameter give the same physical margin as five along Z.
     return (_stable_limits(z_min, z_max, previous_z, 5.),
             _stable_limits(x_min, x_max, previous_x, 10.))
+
+
+# A step in diameter this big (mm) is a shoulder, drawn as a line across the
+# view. Smaller ones are the slices of a chamfer or a radius.
+SHOULDER_MIN = 1.0
+
+
+@dataclass
+class StockProfile:
+    """Filled polygons and visible and hidden edges in plot coordinates."""
+    outlines: list
+    section: list
+    view: list
+    hidden: list
+
+
+def _segments(points, mirror=False):
+    """A polyline of (X, Z) points as ((z, x), (z, x)) segments.
+
+    Stretches that lie on the centre line are left out: that is where the
+    section ends, and the centre line is drawn there already.
+    """
+    sign = -1.0 if mirror else 1.0
+    return [((z0, sign * x0), (z1, sign * x1))
+            for (x0, z0), (x1, z1) in zip(points, points[1:])
+            if not (x0 == 0.0 and x1 == 0.0)]
+
+
+def stock_profile(model) -> StockProfile:
+    """Convert the remaining material to a section and a mirrored side view."""
+    outlines, section, view, hidden = [], [], [], []
+    for first, stop in model.pieces():
+        outer = model.edge('outer', first, stop)
+        inner = model.edge('inner', first, stop)
+        outlines.append([(z, x) for x, z in outer + inner[::-1]])
+        section += _segments(outer) + _segments(inner)
+        view += _segments(outer, mirror=True)
+        hidden += _segments(inner, mirror=True)
+        # The back face and the front face: from the bore to the outside
+        # in the section, from the centre line in the view.
+        for i in (0, -1):
+            z = outer[i][1]
+            section.append(((z, inner[i][0]), (z, outer[i][0])))
+            view.append(((z, 0.0), (z, -outer[i][0])))
+    # A shoulder is the edge of a face, seen side on: a line across the
+    # whole half, not only the step.
+    radii, cores = model.outer, model.inner
+    for i in range(len(radii) - 1):
+        if (2.0 * abs(radii[i + 1] - radii[i]) > SHOULDER_MIN
+                and radii[i] > cores[i] and radii[i + 1] > cores[i + 1]):
+            z = model.z_back + (i + 1) * model.cell
+            view.append(((z, 0.0), (z, -2.0 * max(radii[i], radii[i + 1]))))
+    return StockProfile(outlines, section, view, hidden)
