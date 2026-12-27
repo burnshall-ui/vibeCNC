@@ -1,0 +1,193 @@
+"""Shop rules that depend on the blocks and moves actually executed."""
+
+from typing import List
+
+from .diagnostics import ERROR, WARNING, Diagnostic
+from .ir import Arc
+from .tool_data import insert_radius, tip_number
+
+
+def spindle_findings(parser) -> List[Diagnostic]:
+    """Report the first cut or cycle in each interval without a spindle start."""
+    cuts = {move.line for move in parser.toolpath.moves if move.purpose != "rapid"}
+    found = []
+    reported = False
+    for line, state in parser.modal.items():
+        if state["spindle"] in ("M03", "M04"):
+            reported = False
+        elif not reported and (line in cuts or line in parser.cycle_lines):
+            found.append(Diagnostic(line, ERROR, "SPINDLE_NOT_STARTED",
+                                    "The tool cuts with the spindle not running: no M03 or M04 "
+                                    "before this move, or an M05 since.",
+                                    hint="Start the spindle (G97 S... M03, or G50 S... and G96 "
+                                         "S... M03) before the first cutting move."))
+            reported = True
+    return found
+
+
+def compensation_findings(parser, snippet):
+    """Check the selected tip and the first move under compensation."""
+    finds = []
+    lines = parser.blocks
+    changes = {c.line: c.tool for c in parser.toolpath.tool_changes}
+    first_moves = {}
+    for move in parser.toolpath.moves:
+        first_moves.setdefault(move.line, move)
+    pending_entry = False
+    comp_active = False
+    current_tool = None
+    tool_map = parser.tool_items
+    library_reported = False
+
+    for ln in lines:
+        if ln.line not in parser.modal:
+            continue
+        # Tool change
+        if ln.line in changes:
+            current_tool = changes[ln.line]
+            if comp_active:
+                finds.append(Diagnostic(ln.line, WARNING, "TNR_TOOL_CHANGE",
+                                        "Cancel G40 before tool change.",
+                                        hint="Put G40 on a move before the tool change."))
+
+        # G74, G75 and G76 take no compensation (B-64604EN-1/01, 4.2.5 to
+        # 4.2.7). What the control then does is not said, so a WARNING.
+        enable = 41 in ln.g_codes or 42 in ln.g_codes
+        if (ln.cycle in (74, 75, 76) and 40 not in ln.g_codes
+                and (comp_active or enable)):
+            cycle = f"G{ln.cycle}"
+            finds.append(Diagnostic(ln.line, WARNING, "NOSE_COMP_IN_CYCLE",
+                                    f"{cycle} with tool nose radius compensation on: the "
+                                    "manual says this cycle cannot apply it.",
+                                    hint=f"Cancel compensation with G40 before the {cycle}.",
+                                    related_code=cycle))
+
+        # Compensation on/off
+        if enable:
+            comp_active = True
+            # Tool radius exists?
+            if not parser.tools_available:
+                if not library_reported:
+                    finds.append(Diagnostic(ln.line, WARNING, "TOOL_LIBRARY_UNAVAILABLE",
+                                            "Cannot read tools.json. Tool compensation is unavailable."))
+                    library_reported = True
+            elif current_tool is not None:
+                tool = tool_map.get(current_tool, {})
+                r = insert_radius(tool)
+                if r <= 0.0:
+                    finds.append(Diagnostic(ln.line, WARNING, "TNR_NO_RADIUS",
+                                            f"Tool T{current_tool:02d}: insert_radius_mm missing "
+                                            "(tools.json).", token=f"T{current_tool:02d}"))
+                elif tip_number(tool) is None:
+                    # Only worth saying once there is a radius to
+                    # compensate with -- without one nothing is offset and
+                    # the tip number makes no difference either way.
+                    finds.append(Diagnostic(ln.line, WARNING, "TNR_NO_NOSE_DIRECTION",
+                                            f"Tool T{current_tool:02d}: nose_direction missing (tools.json) "
+                                            "— compensation assumes 0 (nose point = centre).",
+                                            token=f"T{current_tool:02d}"))
+            pending_entry = True
+        if 40 in ln.g_codes:
+            comp_active = pending_entry = False
+        if pending_entry and ln.line in first_moves:
+            pending_entry = False
+            move = first_moves[ln.line]
+            if move.purpose == "rapid":
+                finds.append(Diagnostic(move.line, WARNING, "TNR_LEADIN_RAPID",
+                                        "Lead-in must not use G00 — use G01.",
+                                        hint="Make the first move with G41/G42 a G01."))
+            elif isinstance(move, Arc):
+                finds.append(Diagnostic(move.line, WARNING, "TNR_LEADIN_ARC",
+                                        "Avoid arcs directly after G41/G42 (use linear lead-in).",
+                                        hint="Put a straight G01 move between G41/G42 "
+                                             "and the first arc."))
+
+    # Open compensation at program end. A snippet may leave it on: the
+    # program it goes into cancels it.
+    if comp_active and not snippet:
+        finds.append(Diagnostic(len(lines), WARNING, "TNR_OPEN_AT_END",
+                                "Set G40 before program end.",
+                                hint="Cancel compensation with G40 before the program ends."))
+
+    return finds
+
+
+def _obstruction(stock, cut, home, z):
+    """What the tool still needs to clear, or None when already clear."""
+    if home or cut is None:
+        return None
+    face = stock.z_front if stock else 0.0
+    cut_z, cut_line = cut
+    if cut_z >= face - 1e-9:
+        return None if z > cut_z + 1e-9 else f"the program cuts at Z{cut_z:g} (line {cut_line})"
+    if z > face + 1e-9:
+        return None
+    if stock:
+        return f"the face of the blank (STOCK comment) is at Z{face:g}"
+    return "with no STOCK comment the face is taken at the work zero, Z0"
+
+
+def clearance_findings(parser, snippet):
+    """Check before a T block and after the last move at M02 or M30.
+
+    The turret can index before a move on the same line finishes. A G28
+    or G30 on the T line itself cannot clear it either (B-64604EN-1/01,
+    5.1.3 and 5.1.5). Actual turret swing clearance is machine specific.
+
+    Track the furthest cut once in execution order. Count arc interiors
+    and endpoints, excluding the approach point in air. A cycle returning
+    in front of the face counts as clear. Z0 is assumed without STOCK.
+    """
+    path = parser.toolpath
+    changes = {c.line: c for c in path.tool_changes}
+    moves = iter(path.moves)
+    move = next(moves, None)
+    cut = tool = None
+    home = False
+    finds = []
+    for block in parser.blocks:
+        line = block.line
+        if line not in parser.modal:
+            continue
+        change = changes.get(line)
+        if change and change.tool not in (0, tool):
+            tool = change.tool
+            z = change.at[1]
+            why = _obstruction(path.stock, cut, home, z)
+            if why:
+                word = f"T{block.text('T')}"
+                moving = move is not None and move.line == line
+                also = (" The same block moves the tool, and the turret may index before that "
+                        "move is done." if moving else "")
+                finds.append(Diagnostic(
+                    line, ERROR, "RETRACT_BEFORE_TOOL_CHANGE",
+                    f"At the change to {word} the tool still stands at the part: "
+                    f"it is at Z{z:g}, and {why}.{also}",
+                    token=word,
+                    hint=f"Before {word}, move Z to a safe plane in front of the "
+                         "part, then X to the tool change position (or G28 U0 W0), "
+                         "each in a block before the T."))
+
+        if 28 in block.g_codes or 30 in block.g_codes:
+            home = True
+        while move is not None and move.line == line:
+            home = False
+            if move.purpose != "rapid":
+                points = parser._sample_arc(move)[1:] if isinstance(move, Arc) else [move.end]
+                for _, z in points:
+                    if cut is None or z > cut[0]:
+                        cut = z, line
+            move = next(moves, None)
+
+    end = parser.program_end
+    if not snippet and end and end["code"] != "M99":
+        why = _obstruction(path.stock, cut, home, end["z"])
+        if why:
+            code = end["code"]
+            finds.append(Diagnostic(
+                end["line"], ERROR, "RETRACT_BEFORE_M30",
+                f"Before {code} the tool still stands at the part: it ends at "
+                f"Z{end['z']:g}, and {why}.",
+                hint=f"Before {code}, move Z to a safe plane in front of the part, "
+                     "then retract X (or G28 U0 W0)."))
+    return finds

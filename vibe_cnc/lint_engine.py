@@ -1,10 +1,11 @@
-from typing import List, Optional
+from typing import List
 
-from .diagnostics import ERROR, INFO, WARNING, Diagnostic, Severity
-from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, tool_station, word
-from .ir import Arc, Move
+from .diagnostics import ERROR, INFO, WARNING, Diagnostic
+from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, word
+from .ir import Move
+from .lint_cycles import card_findings, groove_step_findings
+from .lint_machine import clearance_findings, compensation_findings, spindle_findings
 from .specs import load_specs
-from .tool_data import insert_radius, tip_number
 
 
 def is_snippet(code: str) -> bool:
@@ -90,19 +91,19 @@ class LintEngine:
         for token in ([] if snippet else self.required):
             if not self._has_word(header, token):
                 severity = ERROR if token.upper() in self.HEADER_ERRORS else WARNING
-                finds.append(self._f(1, severity, "HEADER_CODE", f"{token} expected in header.",
-                                     token=token,
-                                     hint=f"Add {token} to the safety block at the start."))
+                finds.append(Diagnostic(1, severity, "HEADER_CODE", f"{token} expected in header.",
+                                        token=token,
+                                        hint=f"Add {token} to the safety block at the start."))
         if not snippet and self.req_units and not self._has_word(header, self.req_units):
-            finds.append(self._f(1, ERROR, "UNITS", f"{self.req_units} (mm) expected.",
-                                 token=self.req_units,
-                                 hint=f"Add {self.req_units} to the header, so no inch mode "
-                                      "is left over from another program."))
+            finds.append(Diagnostic(1, ERROR, "UNITS", f"{self.req_units} (mm) expected.",
+                                    token=self.req_units,
+                                    hint=f"Add {self.req_units} to the header, so no inch mode "
+                                         "is left over from another program."))
         if not snippet and self.req_origin and not self._has_word(header, self.req_origin):
-            finds.append(self._f(1, WARNING, "ORIGIN", f"{self.req_origin} expected.",
-                                 token=self.req_origin,
-                                 hint=f"Add {self.req_origin} to the header, or say in a "
-                                      "comment which work offset the program uses."))
+            finds.append(Diagnostic(1, WARNING, "ORIGIN", f"{self.req_origin} expected.",
+                                    token=self.req_origin,
+                                    hint=f"Add {self.req_origin} to the header, or say in a "
+                                         "comment which work offset the program uses."))
 
         # 2) G50 before G96
         #
@@ -112,12 +113,12 @@ class LintEngine:
         first_g50 = next((i for i, b in enumerate(lines)
                           if 50 in b.g_codes and b.text("S") is not None), -1)
         if not snippet and first_g96 != -1 and (first_g50 == -1 or first_g50 > first_g96):
-            finds.append(self._f(first_g96 + 1, ERROR, "G50_BEFORE_G96",
-                                 "G50 S... must precede first G96.", token="G96",
-                                 hint="Limit the spindle speed with G50 S... before the first "
-                                      "G96, or constant surface speed can overspeed near "
-                                      "the centre.",
-                                 related_code="G96"))
+            finds.append(Diagnostic(first_g96 + 1, ERROR, "G50_BEFORE_G96",
+                                    "G50 S... must precede first G96.", token="G96",
+                                    hint="Limit the spindle speed with G50 S... before the first "
+                                         "G96, or constant surface speed can overspeed near "
+                                         "the centre.",
+                                    related_code="G96"))
 
         # 3) Protected M-codes must not be commented out.
         #
@@ -130,139 +131,49 @@ class LintEngine:
         for i, ln in enumerate(lines):
             for m, pat in protected:
                 if pat.search(ln.raw) and not pat.search(ln.code):
-                    finds.append(self._f(i+1, ERROR, "PROTECTED_M_CODE",
-                                         f"M{m} is commented out (invariant).", token=f"M{m}",
-                                         hint=f"Leave M{m} in the code as it was; it is "
-                                              "protected and must not be removed."))
+                    finds.append(Diagnostic(i+1, ERROR, "PROTECTED_M_CODE",
+                                            f"M{m} is commented out (invariant).", token=f"M{m}",
+                                            hint=f"Leave M{m} in the code as it was; it is "
+                                                 "protected and must not be removed."))
 
         # 4) The program has an end. A whole program without M30 (or M02) is
         #    not finished, and the rule about the end -- the retract -- has
         #    nothing to look at, so a program that merely lost its M30 came
         #    through clean.
         if not snippet and parser is not None and parser.program_end is None:
-            finds.append(self._f(len(lines), ERROR, "PROGRAM_END",
-                                 "No program end: M30 (or M02) is missing.",
-                                 hint="End the program with M30, after the retract."))
+            finds.append(Diagnostic(len(lines), ERROR, "PROGRAM_END",
+                                    "No program end: M30 (or M02) is missing.",
+                                    hint="End the program with M30, after the retract."))
 
         # 5) Cycle words, as the cycle cards in specs/ give them: which words
         #    take no decimal point, and the ranges of their values. Only the
         #    words a block carries are judged: a G71 is two blocks, and F is
         #    modal, so "no F here" says nothing.
         for i, ln in enumerate(lines):
-            finds.extend(self._card_findings(ln))
+            finds.extend(card_findings(ln, self.cards))
             if 76 in ln.g_codes:
                 if not any(ln.text(a) for a in "FRS"):
-                    finds.append(self._f(i+1, INFO, "G76_CHECK",
-                                         "Threading: Check F/S/R parameters (heuristic).",
-                                         related_code="G76"))
+                    finds.append(Diagnostic(i+1, INFO, "G76_CHECK",
+                                            "Threading: Check F/S/R parameters (heuristic).",
+                                            related_code="G76"))
 
-        # 5b) The spindle runs before the tool cuts.
-        if parser is not None and not snippet:
-            finds.extend(self._spindle_findings(parser))
-
-        # 6) G41/G42 – simple checks (Fanuc TNR)
-        first_moves = {}
+        # Execution checks all refer to this parse, including the tool table.
         if parser is not None:
-            for move in parser.toolpath.moves:
-                first_moves.setdefault(move.line, move)
-        pending_entry = False
-        comp_active = False
-        current_tool = None
-        tool_map = parser.tool_items if parser else {}
-        library_reported = False
-
-        for i, ln in enumerate(lines):
-            if parser is not None and i + 1 not in parser.modal:
-                continue
-            # Tool change
-            digits = ln.text("T")
-            if digits and digits.isdigit():
-                current_tool = tool_station(digits)
-                if comp_active:
-                    finds.append(self._f(i+1, WARNING, "TNR_TOOL_CHANGE",
-                                         "Cancel G40 before tool change.",
-                                         hint="Put G40 on a move before the tool change."))
-
-            # G74, G75 and G76 take no compensation (B-64604EN-1/01, 4.2.5 to
-            # 4.2.7). What the control then does is not said, so a WARNING.
-            enable = 41 in ln.g_codes or 42 in ln.g_codes
-            if (ln.cycle in (74, 75, 76) and 40 not in ln.g_codes
-                    and (comp_active or enable)):
-                cycle = f"G{ln.cycle}"
-                finds.append(self._f(i+1, WARNING, "NOSE_COMP_IN_CYCLE",
-                                     f"{cycle} with tool nose radius compensation on: the "
-                                     "manual says this cycle cannot apply it.",
-                                     hint=f"Cancel compensation with G40 before the {cycle}.",
-                                     related_code=cycle))
-
-            # Compensation on/off
-            if enable:
-                comp_active = True
-                # Tool radius exists?
-                if parser and not parser.tools_available:
-                    if not library_reported:
-                        finds.append(self._f(i+1, WARNING, "TOOL_LIBRARY_UNAVAILABLE",
-                                             "Cannot read tools.json. Tool compensation is unavailable."))
-                        library_reported = True
-                elif current_tool is not None and parser:
-                    tool = tool_map.get(current_tool, {})
-                    r = insert_radius(tool)
-                    if r <= 0.0:
-                        finds.append(self._f(i+1, WARNING, "TNR_NO_RADIUS",
-                                             f"Tool T{current_tool:02d}: insert_radius_mm missing "
-                                             "(tools.json).", token=f"T{current_tool:02d}"))
-                    elif tip_number(tool) is None:
-                        # Only worth saying once there is a radius to
-                        # compensate with -- without one nothing is offset and
-                        # the tip number makes no difference either way.
-                        finds.append(self._f(i+1, WARNING, "TNR_NO_NOSE_DIRECTION",
-                                             f"Tool T{current_tool:02d}: nose_direction missing (tools.json) "
-                                             "— compensation assumes 0 (nose point = centre).",
-                                             token=f"T{current_tool:02d}"))
-                pending_entry = True
-            if 40 in ln.g_codes:
-                comp_active = pending_entry = False
-            if pending_entry and i + 1 in first_moves:
-                pending_entry = False
-                move = first_moves[i + 1]
-                if move.purpose == "rapid":
-                    finds.append(self._f(move.line, WARNING, "TNR_LEADIN_RAPID",
-                                         "Lead-in must not use G00 — use G01.",
-                                         hint="Make the first move with G41/G42 a G01."))
-                elif isinstance(move, Arc):
-                    finds.append(self._f(move.line, WARNING, "TNR_LEADIN_ARC",
-                                         "Avoid arcs directly after G41/G42 (use linear lead-in).",
-                                         hint="Put a straight G01 move between G41/G42 "
-                                              "and the first arc."))
-
-        # 6b) A grooving cycle that steps further than its blade is wide.
-        if parser is not None:
-            finds.extend(self._groove_step_findings(parser))
-
-        # Open compensation at program end. A snippet may leave it on: the
-        # program it goes into cancels it.
-        if comp_active and not snippet:
-            finds.append(self._f(len(lines), WARNING, "TNR_OPEN_AT_END",
-                                 "Set G40 before program end.",
-                                 hint="Cancel compensation with G40 before the program ends."))
-
-        # 7) Geometry the parser could not make sense of, moves into the
-        #    chuck, and where the tool stands when the turret indexes and
-        #    when the program ends
-        if parser is not None:
-            finds.extend(self._parser_findings(parser, finds))
-            finds.extend(self._tool_change_findings(parser, lines))
             if not snippet:
-                finds.extend(self._retract_findings(parser, lines))
+                finds.extend(spindle_findings(parser))
+            finds.extend(compensation_findings(parser, snippet))
+            finds.extend(groove_step_findings(parser))
+            finds.extend(self._parser_findings(parser, finds))
+            finds.extend(clearance_findings(parser, snippet))
         else:
             # The checks that need the toolpaths did not run. Saying nothing
             # let such a program come out lint clean -- "no known faults"
             # after the geometry, chuck and retract checks were skipped.
-            finds.append(self._f(1, ERROR, "PARSER_FAILED",
-                                 f"The simulator could not read the program ({failure}), so "
-                                 "the geometry, chuck and retract checks did not run.",
-                                 hint="Check the program by hand; the other findings are "
-                                      "not all there could be."))
+            finds.append(Diagnostic(1, ERROR, "PARSER_FAILED",
+                                    f"The simulator could not read the program ({failure}), so "
+                                    "the geometry, chuck and retract checks did not run.",
+                                    hint="Check the program by hand; the other findings are "
+                                         "not all there could be."))
 
         # One list, in program order, without exact repeats -- several
         # protected M-codes on one line used to yield the same text twice.
@@ -287,139 +198,6 @@ class LintEngine:
     @staticmethod
     def _has_word(haystack: str, token: str) -> bool:
         return word(token).search(haystack) is not None
-
-    def _spindle_findings(self, parser) -> List[Diagnostic]:
-        """Report the first cut or cycle in each interval without a spindle start."""
-        cuts = {move.line for move in parser.toolpath.moves if move.purpose != "rapid"}
-        found = []
-        reported = False
-        for line, state in parser.modal.items():
-            if state["spindle"] in ("M03", "M04"):
-                reported = False
-            elif not reported and (line in cuts or line in parser.cycle_lines):
-                found.append(self._f(line, ERROR, "SPINDLE_NOT_STARTED",
-                                     "The tool cuts with the spindle not running: no M03 or M04 "
-                                     "before this move, or an M05 since.",
-                                     hint="Start the spindle (G97 S... M03, or G50 S... and G96 "
-                                          "S... M03) before the first cutting move."))
-                reported = True
-        return found
-
-    def _groove_step_findings(self, parser) -> List[Diagnostic]:
-        """A grooving cycle that steps further than its blade is wide.
-
-        G75 plunges, steps Q along Z and plunges again; G74 does the same into
-        the face, stepping P in X. A step wider than the blade leaves a ring
-        standing between two plunges. Judged where the tool is a blade with a
-        width in tools.json (tool_data.blade_width), on the block that steps:
-        a G75 with Z or W, a G74 with X or U. A WARNING, not an ERROR: grooves
-        set apart at that pitch on purpose are a use of the cycle too.
-        """
-        from .tool_data import blade_width
-        found = []
-        for i, ln in enumerate(parser.blocks):
-            if ln.line not in parser.modal:
-                continue
-            tool = parser.modal[ln.line]["tool"]
-            if ln.cycle not in (74, 75):
-                continue
-            g = f"G{ln.cycle}"
-            letter, along, axis = ("Q", "ZW", "Z") if g == "G75" else ("P", "XU", "X, a radius,")
-            text = ln.text(letter)
-            # A pointed step is the decimal point rule's.
-            if text is None or "." in text or not any(ln.text(a) for a in along):
-                continue
-            width = blade_width(parser.tool_items.get(tool))
-            step = float(text) / 1000.0
-            if width is None or step <= width + 1e-9:
-                continue
-            found.append(self._f(
-                i + 1, WARNING, "GROOVE_STEP_TOO_WIDE",
-                f"{g}: {letter}{text} steps {step:g} mm in {axis}, more than the {width:g} mm "
-                f"blade of T{tool:02d}: {step - width:g} mm is left standing between two "
-                "plunges.",
-                token=f"{letter}{text}", related_code=g,
-                hint=f"Step at most the blade's width ({letter}{round(width * 1000)}), a "
-                     "little less to overlap; if separate grooves are meant, leave it."))
-        return found
-
-    def _card_findings(self, line) -> List[Diagnostic]:
-        """The words of one G70-G76 block, against the card of its cycle.
-
-        A word the card marks decimal_point = false and that has one is an
-        ERROR: the control stops with an alarm, while the parser draws P1.5
-        as the 1.5 mm that was meant, so the plot looks fine. A value outside
-        the card's range is an ERROR too -- a depth, peck or feed of zero or
-        below, which policies.md forbids. A pointed value is not also judged
-        for its range: the point is the mistake.
-        """
-        line_no = line.line
-        card = self.cards.get(f"G{line.cycle}") if line.cycle is not None else None
-        if card is None:
-            return []
-        words = line.words
-        block = card.block_of({letter for letter, _text in words})
-        found = []
-        for letter, text in words:
-            word = block.words.get(letter)
-            if word is None:
-                continue
-            token = f"{letter}{text}"
-            if not word.decimal_point and "." in text:
-                meant = self._without_point(text, word.unit)
-                why = {"block number": f"block numbers take no point (N100 is {letter}100)",
-                       "0.001 mm": f"it is written in 0.001 mm ({letter}1500 = 1.5 mm)"}.get(
-                    word.unit, f"it is packed digits ({word.form})" if word.form else "it takes none")
-                found.append(self._f(
-                    line_no, ERROR, "DECIMAL_POINT",
-                    f"{card.code}: {token} has a decimal point. {letter} is the {word.meaning}; "
-                    f"{why}. The control stops with an alarm.",
-                    token=token, hint=f"Write {letter}{meant}." if meant is not None else None,
-                    related_code=card.code))
-                continue
-            wanted = word.out_of_range(float(text))
-            if wanted:
-                found.append(self._f(
-                    line_no, ERROR, "VALUE_RANGE",
-                    f"{card.code}: {token} — {letter} is the {word.meaning}, and must be {wanted}.",
-                    token=token, hint=f"Give {letter} a value {wanted}.", related_code=card.code))
-            elif word.parts:
-                found.extend(self._packed_findings(line_no, card, word, token, text))
-        return found
-
-    def _packed_findings(self, line_no, card, word, token, text) -> List[Diagnostic]:
-        """The fields of a packed word -- the m, r and a of G76 P(mmrraa) --
-        against the card's ranges for them. An ERROR like any other value
-        the control does not take."""
-        fields = word.unpack(int(float(text)))
-        if fields is None:
-            return [self._f(line_no, ERROR, "VALUE_RANGE",
-                            f"{card.code}: {token} has more digits than {word.form}.",
-                            token=token, hint=f"Write {word.letter} as {word.form}.",
-                            related_code=card.code)]
-        found = []
-        for part in word.parts:
-            wanted = part.out_of_range(fields[part.letter])
-            if wanted:
-                name = part.letter * word.form.count(part.letter)
-                found.append(self._f(
-                    line_no, ERROR, "VALUE_RANGE",
-                    f"{card.code}: {token} — {name} is the {part.meaning} "
-                    f"({fields[part.letter]:02d}) and must be {wanted}.",
-                    token=token, hint=f"Give {name} a value {wanted}.", related_code=card.code))
-        return found
-
-    @staticmethod
-    def _without_point(text: str, unit: str) -> Optional[str]:
-        """What a pointed word most likely meant: the block number, or the
-        amount in 0.001 mm. None when the unit says neither, or the number
-        does not read as one."""
-        number = float(text)
-        if unit == "block number":
-            return str(int(number)) if number == int(number) else None
-        if unit == "0.001 mm":
-            return str(int(round(number * 1000)))
-        return None
 
     @staticmethod
     def _dedupe(finds: List[Diagnostic]) -> List[Diagnostic]:
@@ -454,140 +232,6 @@ class LintEngine:
             return None, f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
         return parser, None
 
-    def _retract_findings(self, parser, lines) -> List[Diagnostic]:
-        """Before M30 (or M02) the tool stands clear of the part.
-
-        Clear means in front of its face: Z beyond the face of the STOCK
-        comment, or beyond Z0, the work zero, when the program names no
-        blank -- and beyond every point a cutting move ends at, should the
-        program cut further out than that. Or a G28/G30 reference return after
-        the last move. Whether Z went before X is not judged, only where the
-        tool ends; a cycle's start point in front of the face is clear, beside
-        the part (a G75 at Z-20) it is not.
-
-        Where a cutting move starts does not count. It is where the move
-        before it ended, often a rapid that stopped in the air: the G01 Z0
-        that feeds onto the face from Z2, the shifted passes of G71 and G73,
-        the run-up of a thread. Counting those put the face at Z2 to Z5 and
-        reported a tool standing at a cycle's start point in front of it.
-
-        Z0 is an assumption, the one the parser makes for a STOCK comment
-        without a Z: where the work zero is not on the face, a tool can stand
-        in the part and pass. The finding says which face it judged by.
-
-        It read the text before: an X and a Z word in the last three lines
-        were taken as a retract, so a G01 into the part right before M30
-        passed. M99 ends a subprogram, which hands the tool back to the
-        program that called it, so it is not judged.
-        """
-        end = parser.program_end
-        if end is None or end["code"] == "M99":
-            return []
-        moves = parser.toolpath.moves
-        front = self._front(parser, moves)
-        if front is None or end["z"] > front[0] + 1e-9:
-            return []                   # nothing cut, or clear of it
-        last_move = max((move.line for move in moves), default=0)
-        if self._returned_home(parser, last_move, end["line"]):
-            return []
-        code = end["code"]
-        return [self._f(end["line"], ERROR, "RETRACT_BEFORE_M30",
-                        f"Before {code} the tool still stands at the part: it ends at "
-                        f"Z{end['z']:g}, and {front[1]}.",
-                        hint=f"Before {code}, move Z to a safe plane in front of the part, "
-                             "then retract X (or G28 U0 W0).")]
-
-    def _tool_change_findings(self, parser, lines) -> List[Diagnostic]:
-        """The turret indexes with the tool clear of the part.
-
-        Clear as before M30 (see _retract_findings): in front of the face and
-        of everything cut so far, or after a G28/G30 since the last move. How
-        much room the turret needs to swing depends on the machine, which the
-        simulator does not know; this only says the tool is out of the part.
-        A tool left beside the part, retracted in X alone, is not clear.
-
-        A T word that keeps the tool -- T0100 after T0101, the offset
-        cancelled -- or selects tool 0 indexes nothing and is not judged. Nor
-        is a change before anything was cut: there is nothing to stand clear
-        of yet, and the parser does not know where the tool stands until the
-        program moves it.
-
-        Where the block that calls the tool also moves it, the tool is judged
-        where the block starts. When the turret indexes is up to the machine
-        builder (B-64604EN-1/01, 5.1.3); it may be before the move is done.
-        A G28 or G30 in the T block itself is no retract: the control alarms
-        (PS0245, 5.1.5).
-        """
-        toolpath = parser.toolpath
-        finds = []
-        tool = None
-        for change in toolpath.tool_changes:
-            if change.tool in (0, tool):
-                continue
-            tool = change.tool
-            # The parser reads the T before the block's move, and a cycle's
-            # moves carry the cycle's line, so these are the moves made before
-            # the turret indexes.
-            moves = [move for move in toolpath.moves if move.line < change.line]
-            front = self._front(parser, moves)
-            z = change.at[1]
-            if front is None or z > front[0] + 1e-9:
-                continue
-            last_move = max((move.line for move in moves), default=0)
-            if self._returned_home(parser, last_move, change.line - 1):
-                continue
-            called = lines[change.line - 1].text("T")
-            word = f"T{called}" if called else f"T{change.tool:02d}"
-            moving = any(move.line == change.line for move in toolpath.moves)
-            also = (" The same block moves the tool, and the turret may index before that "
-                    "move is done." if moving else "")
-            finds.append(self._f(change.line, ERROR, "RETRACT_BEFORE_TOOL_CHANGE",
-                                 f"At the change to {word} the tool still stands at the part: "
-                                 f"it is at Z{z:g}, and {front[1]}.{also}",
-                                 token=word,
-                                 hint=f"Before {word}, move Z to a safe plane in front of the "
-                                      "part, then X to the tool change position (or G28 U0 W0), "
-                                      "each in a block before the T."))
-        return finds
-
-    @staticmethod
-    def _front(parser, moves):
-        """(z, why) of what a tool clear of the part stands in front of after
-        these moves: the face, or further out where they cut further out; why
-        says which. None when none of them cuts.
-
-        A cut reaches every point a move but a rapid ends at, and every point
-        of an arc after its first. In the order the tool makes them, so a tie
-        names the first.
-        """
-        reached = []
-        for move in moves:
-            if move.purpose == "rapid":
-                continue
-            if isinstance(move, Arc):
-                reached += [(z, move.line) for _x, z in parser._sample_arc(move)[1:]]
-            else:
-                reached.append((move.end[1], move.line))
-        if not reached:
-            return None                 # nothing cut, nothing to stand clear of
-        stock = parser.toolpath.stock
-        face = stock.z_front if stock else 0.0
-        cut_z, cut_line = max(reached, key=lambda point: point[0])
-        if cut_z >= face - 1e-9:
-            return cut_z, f"the program cuts at Z{cut_z:g} (line {cut_line})"
-        if stock:
-            return face, f"the face of the blank (STOCK comment) is at Z{face:g}"
-        return face, "with no STOCK comment the face is taken at the work zero, Z0"
-
-    def _returned_home(self, parser, after: int, upto: int) -> bool:
-        """A G28 or G30 on a line after `after`, up to `upto` (line numbers).
-
-        The reference return moves the tool off to the machine's home; the
-        parser does not follow it there, so it is read from the code.
-        """
-        return any(any(g in (28, 30) for g in parser.blocks[i].g_codes)
-                   for i in range(after, upto) if i + 1 in parser.modal)
-
     def _parser_findings(self, parser, existing) -> List[Diagnostic]:
         """Warnings the parser records while building the toolpaths, and the
         moves it found running into the chuck.
@@ -602,8 +246,8 @@ class LintEngine:
         # pass. A bad feed or a depth on a setup line is a separate finding.
         named = {(f.line, (f.related_code, f.token[0])) for f in existing
                  if f.rule == "VALUE_RANGE" and f.token}
-        finds = [self._f(w["line"], self.PARSER_SEVERITY.get(w["code"], WARNING),
-                         w["code"], w["message"])
+        finds = [Diagnostic(w["line"], self.PARSER_SEVERITY.get(w["code"], WARNING),
+                            w["code"], w["message"])
                  for w in parser.warnings
                  if (w["line"], w.get("depth_word")) not in named]
         if self.chuck_z is not None:
@@ -619,14 +263,7 @@ class LintEngine:
                       "every diameter there counts)")
         lines = sorted({hit.line if isinstance(hit, Move) else hit[2]
                         for hit in parser.collisions})
-        return [self._f(line, ERROR, "CHUCK_COLLISION", f"The move runs into the chuck: {where}.",
-                        hint="Keep the tool in front of the chuck face or outside the jaws; "
-                             "if the chuck values are wrong, correct them in Settings → Machine.")
+        return [Diagnostic(line, ERROR, "CHUCK_COLLISION", f"The move runs into the chuck: {where}.",
+                           hint="Keep the tool in front of the chuck face or outside the jaws; "
+                                "if the chuck values are wrong, correct them in Settings → Machine.")
                 for line in lines]
-
-    @staticmethod
-    def _f(line: int, severity: Severity, rule: str, msg: str, token: Optional[str] = None,
-           hint: Optional[str] = None, related_code: Optional[str] = None) -> Diagnostic:
-        return Diagnostic(line=line, severity=severity, rule=rule, message=msg, token=token,
-                          hint=hint, related_code=related_code)
-
