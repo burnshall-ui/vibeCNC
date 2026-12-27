@@ -21,7 +21,8 @@ import matplotlib.patches as patches
 # Re-exported here because this module has always been its import site.
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.arc_geometry import arc_thetas, sample_arc
-from vibe_cnc.ir import Arc, Move
+from vibe_cnc.ir import Arc, Move, Toolpath
+from vibe_cnc.playback import PlaybackIndex
 from vibe_cnc.stock_model import StockPlayback, body_for, tool_at
 from vibe_cnc.tool_shape import blade_outline, drill_outline, turning_outline, turning_tool
 
@@ -163,10 +164,7 @@ class GCodePlotterWidget(QWidget):
         # is one block that makes many moves; this is what lets it be played
         # back one at a time.
         self.live_step = None
-        # Rebuilt after every parse: the moves of each line in order, and each
-        # move's place in its line.
-        self._moves_of_line = {}  # line -> order index of each of its moves
-        self._rank = {}           # order index -> place in its line
+        self.playback = PlaybackIndex(Toolpath())
         self._move_of = {}  # id() of a straight Move -> its order index
         # What is left of the blank, move by move. Rebuilt after every parse.
         self._stock_playback = None
@@ -580,12 +578,6 @@ class GCodePlotterWidget(QWidget):
         for artist in self._scene.pop(key, ()):
             artist.remove()
 
-    def _done(self, i) -> bool:
-        """Whether move i of the program counts as made: reached, and not still gliding."""
-        if self._glide is not None and self._glide['index'] == i:
-            return False
-        return self._shown(self.toolpath.moves[i].line, i)
-
     def _sync_scene(self):
         """Brings the scene layer to the playback's position.
 
@@ -594,7 +586,7 @@ class GCodePlotterWidget(QWidget):
         when the cut changed it.
         """
         toolpath = self.toolpath
-        done = {i for i in range(len(toolpath.moves)) if self._done(i)}
+        done = set(range(self._moves_reached()))
 
         for i in self._done_moves - done:
             self._drop(('move', i))
@@ -791,7 +783,10 @@ class GCodePlotterWidget(QWidget):
         self.toolpath = self.parser.parse(self.pending_code)
         self._collisions = tuple(self.parser.collisions)
         self._drawn_code = self.pending_code
-        self._index_moves()
+        self.playback = PlaybackIndex(self.toolpath)
+        # Straight collisions refer to the original move by identity.
+        self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)
+                         if isinstance(move, Move)}
         self._stock_cache = None
         self._stock_playback = StockPlayback(self.toolpath, self.parser.tool_items)
         self._changes = sorted((change.line, change.tool)
@@ -981,17 +976,12 @@ class GCodePlotterWidget(QWidget):
         self._tool_art[number] = artists
         return artists
 
-    def _start_glide(self, glide_ms, made_before):
-        """Lets the move just reached run its course over glide_ms.
-
-        Only a move newly reached glides: one that was already made before
-        this step -- a jump back, a repeat -- is shown where it is.
-        """
-        current = self._current_move() if glide_ms > 0 else None
-        if current is None:
+    def _start_glide(self, glide_ms):
+        """Mark the incoming move before asking the scene to apply any cuts."""
+        if glide_ms <= 0:
             return
-        i = current
-        if i in made_before or i not in self._done_moves:
+        i = self._current_move()
+        if i is None or i in self._done_moves:
             return
         points = self._points_of(self.toolpath.moves[i])
         # Length as drawn on a lathe: X is a diameter, so it counts half.
@@ -1001,7 +991,6 @@ class GCodePlotterWidget(QWidget):
                        'length': sum(steps), 'start': time.monotonic(),
                        'duration': glide_ms / 1000.0, 'at': points[0], 'done': [],
                        'progress': 0.0}
-        self._sync_scene()          # the move goes back among the moves ahead
         self._place_glide(0.0)
         self._glide_timer.start()
 
@@ -1349,19 +1338,20 @@ class GCodePlotterWidget(QWidget):
         if self.toolpath is None:
             return
         self._stop_glide()
-        made_before = set(self._done_moves)
+        # Advancing stock and then undoing the incoming cut would replay
+        # the entire program from the blank on every animated step.
+        self._start_glide(glide_ms)
         self._sync_scene()
-        self._start_glide(glide_ms, made_before)
         self._update_motion()
         self._render_scene()
 
     def steps_in_line(self, line_num: int) -> int:
         """How many moves the line makes: 1 for an ordinary block, many for a cycle."""
-        return len(self._moves_of_line.get(line_num, ()))
+        return len(self.playback.indices(line_num))
 
     def step_end(self, line_num: int, step: int):
         """Where the `step`-th move (counting from 1) of the line ends, as (x, z)."""
-        moves = self._moves_of_line.get(line_num, ())
+        moves = self.playback.indices(line_num)
         if not 1 <= step <= len(moves):
             return None
         return self.toolpath.moves[moves[step - 1]].end
@@ -1370,40 +1360,12 @@ class GCodePlotterWidget(QWidget):
         """Lines that only describe a roughing contour; a playback goes past them."""
         return self.toolpath.skipped if self.toolpath is not None else frozenset()
 
-    def _index_moves(self):
-        """Works out each move's place in its line, after every parse."""
-        self._moves_of_line = {}
-        self._rank = {}
-        for i, move in enumerate(self.toolpath.moves):
-            moves = self._moves_of_line.setdefault(move.line, [])
-            self._rank[i] = len(moves)
-            moves.append(i)
-        # A collision on a straight move is that Move itself, so it can borrow
-        # its place in the program.
-        self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)
-                         if isinstance(move, Move)}
-
     def _moves_reached(self) -> int:
-        """How many moves have been made, in the order they run.
+        """A cut in progress only changes the stock when it arrives."""
+        if self._glide is not None:
+            return self._glide['index']
+        return self.playback.reached(self.live_max_line, self.live_step)
 
-        All of them outside a playback, so the static picture is the finished
-        part. A move still gliding is not made yet.
-        """
-        moves = self.toolpath.moves
-        for count in range(len(moves)):
-            if not self._done(count):
-                return count
-        return len(moves)
-
-    def _shown(self, line: int, move=None) -> bool:
-        """Whether something filed under `line` is drawn at this point of the playback.
-
-        `move` is the order index of a move, which has a place in its line. Without
-        one -- a tool change, a compensated path -- the line alone decides.
-        """
-        if self.live_max_line is None or line < self.live_max_line:
-            return True
-        if line > self.live_max_line:
-            return False
-        rank = self._rank.get(move) if move is not None else None
-        return self.live_step is None or rank is None or rank < self.live_step
+    def _shown(self, line: int) -> bool:
+        """Whether the playback has reached this line's markers."""
+        return self.live_max_line is None or line <= self.live_max_line

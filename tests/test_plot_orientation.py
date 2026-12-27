@@ -246,6 +246,21 @@ class PlotViewTests(unittest.TestCase):
         self.assertFalse(self.solid(widget, -10.0, 35.0))
         self.assertTrue(self.solid(widget, -10.0, 29.5))
 
+    def test_forward_glides_never_rewind_the_stock(self):
+        widget = self.turned()
+        widget.set_live_max_line(3)
+        playback = widget._stock_playback
+        model = playback.at(widget._moves_reached())
+        widget.set_live_max_line(4, glide_ms=10_000)
+        self.assertIs(playback.at(widget._moves_reached()), model)
+        self.assertEqual(model.at(-10.), (0., 40.))
+        widget.set_live_max_line(5, glide_ms=10_000)
+        self.assertIs(playback.at(widget._moves_reached()), model)
+        self.assertEqual(model.at(-10.), (0., 30.))
+        widget._finish_glide()
+        widget.set_live_max_line(3)
+        self.assertTrue(self.solid(widget, -10., 35.))
+
     def test_a_gliding_cut_takes_the_material_when_it_arrives(self):
         widget = self.turned()
         widget.set_live_max_line(3)

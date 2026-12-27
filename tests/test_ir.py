@@ -13,6 +13,7 @@ import unittest
 from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.ir import Arc, Move, Stock, ToolChange, Toolpath
+from vibe_cnc.playback import PlaybackIndex
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "reference.nc")
 
@@ -48,6 +49,28 @@ def parse(code, chuck_z=-45.0):
     parser = GCodeParser(chuck_z=chuck_z)
     parser.tool_items = {1: {"insert_radius_mm": 0.8}}
     return parser, paths_of(parser, code)
+
+
+class PlaybackIndexTests(unittest.TestCase):
+    def test_every_timeline_boundary_round_trips_including_cycle_steps(self):
+        moves = GCodeParser().parse(PROGRAM)
+        index = PlaybackIndex(moves)
+        self.assertEqual(index.position(0), (0, 0))
+        for count, move in enumerate(moves.moves, 1):
+            line, step = index.position(count)
+            self.assertEqual(line, move.line)
+            self.assertEqual(index.reached(line, step), count)
+            self.assertEqual(index.indices(line)[step - 1], count - 1)
+
+    def test_a_step_never_leaks_into_the_next_block(self):
+        index = PlaybackIndex(GCodeParser().parse(PROGRAM))
+        cycle = index.indices(8)
+        self.assertGreater(len(cycle), 1)
+        self.assertEqual(index.reached(8, -1), cycle.start)
+        self.assertEqual(index.reached(8, 9999), cycle.stop)
+        self.assertEqual(index.reached(9), cycle.stop)  # contour definition
+        self.assertEqual(index.reached(None), len(index.lines))
+        self.assertEqual(PlaybackIndex(Toolpath()).position(1), (0, 0))
 
 
 class WhatHoldsForEveryProgramTests(unittest.TestCase):

@@ -704,8 +704,10 @@ class Main(QMainWindow):
         self.plotter.set_tools(model.tool_data)
 
     def _on_editor_changed(self):
-        """Editor change → Plot update (with 500ms debounce)"""
+        """A new program invalidates both the running and the held cursor."""
         code = self.editor.toPlainText()
+        if self.sim_state != "STOPPED" and code != self.plotter.pending_code:
+            self._sim_stop()
         self.plotter.pending_code = code
         self.plotter.update_plot()
 
@@ -788,8 +790,9 @@ class Main(QMainWindow):
     def _sim_start(self):
         """Starts or resumes the simulation"""
         if self.sim_state == "STOPPED":
-            # Restart simulation
+            # A start can beat the editor's delayed redraw.
             code = self.editor.toPlainText()
+            self.plotter.set_gcode(code)
             self.sim_lines = [line.strip() for line in code.split('\n')]
             self.sim_current_line = 0
             self.sim_move = 0
@@ -851,7 +854,7 @@ class Main(QMainWindow):
         # Check if simulation is finished
         if self.sim_current_line >= len(self.sim_lines):
             self._sim_stop()
-            self._append_system_message("Program finished (M30)")
+            self._append_system_message("End of input")
             return
 
         # Get current line
@@ -894,24 +897,20 @@ class Main(QMainWindow):
         self.sim_move = 0
         self.sim_timer.setInterval(self._sim_interval())
 
-        # Check M-Codes
-        if 'M01' in line.upper() and self.btnOptStop.isChecked():
-            # Optional Stop
-            self._sim_pause()
-            self._append_system_message(f"M01 - OPTIONAL STOP (line {line_num})")
-            self.status.showMessage(f"M01 - OPTIONAL STOP (line {line_num})", 0)
-            self.sim_current_line += 1  # Line is processed
-            return
-
-        if 'M30' in line.upper() or 'M02' in line.upper():
-            # Program end
-            self.sim_current_line += 1
-            self._sim_stop()
-            self._append_system_message("Program finished (M30/M02)")
-            return
-
-        # Next line
         self.sim_current_line += 1
+        stop = self.plotter.parser.stops.get(line_num)
+        if stop and stop.kind == "end":
+            self._sim_stop()
+            self._append_system_message(f"Program finished ({stop.code})")
+            return
+
+        if stop and (stop.kind == "pause" or self.btnOptStop.isChecked()):
+            self._sim_pause()
+            label = "OPTIONAL STOP" if stop.kind == "optional" else "PROGRAM STOP"
+            message = f"{stop.code} - {label} (line {line_num})"
+            self._append_system_message(message)
+            self.status.showMessage(message, 0)
+            return
 
         # SINGLE BLOCK: Pause after one line
         if self.btnSingleBlock.isChecked():
@@ -992,22 +991,22 @@ class Main(QMainWindow):
         From a stopped simulation it starts one, held at that point; a running
         one carries on from there.
         """
-        moves = self.plotter.parser.toolpath.moves
-        if not moves:
-            return
-        made = max(0, min(made, len(moves)))
         if self.sim_state == "STOPPED":
-            self.sim_lines = [line.strip() for line in self.editor.toPlainText().split('\n')]
+            code = self.editor.toPlainText()
+            self.plotter.set_gcode(code)
+            if not self.plotter.toolpath.moves:
+                return
+            self.sim_lines = [line.strip() for line in code.split('\n')]
             self.sim_state = "PAUSED"
             self.sim_timer.stop()
             self._append_system_message("Simulation held at the timeline position")
-        if made == 0:
+        line, step = self.plotter.playback.position(made)
+        if line == 0:
             self.sim_current_line, self.sim_move = 0, 0
             self.plotter.set_live_max_line(0)
-            line = 1
+            self.dro.clear()
+            self.timeline.set_progress(0)
         else:
-            line = moves[made - 1].line
-            step = sum(1 for move in moves[:made] if move.line == line)
             if step < self.plotter.steps_in_line(line):
                 # Part way through a cycle: the next tick plays its next move.
                 self.sim_current_line, self.sim_move = line - 1, step
@@ -1015,11 +1014,12 @@ class Main(QMainWindow):
             else:
                 self.sim_current_line, self.sim_move = line, 0
                 self.plotter.set_live_max_line(line)
+            self._show_block(line)
         self.sim_shown_line = line
-        self.editor.set_sim_line(line)
-        self.plotter.highlight_line(line)
-        self._show_block(line)
+        self.editor.set_sim_line(line or 1)
+        self.plotter.highlight_line(line or 1)
         self._update_run_state()
+
     def resizeEvent(self, e):
         super().resizeEvent(e); self._apply_scaling()
 

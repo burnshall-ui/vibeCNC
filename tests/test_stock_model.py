@@ -9,6 +9,7 @@ the slice a Z falls in, so a value on a slope can be off by that much times
 the slope: the tolerance is SLICE unless a test says otherwise.
 """
 import math
+from pathlib import Path
 import unittest
 
 from vibe_cnc.arc_geometry import sample_arc
@@ -368,6 +369,38 @@ class ToolAtTests(unittest.TestCase):
         changes = [(10, 5), (17, 1)]
         self.assertEqual([tool_at(line, changes) for line in (5, 10, 16, 17, 99)],
                          [0, 5, 5, 1, 1])
+
+
+class FanucSampleTests(unittest.TestCase):
+    def sample(self, name):
+        code = (Path(__file__).parent / "fixtures" / name).read_text(encoding="utf-8")
+        parser = GCodeParser(chuck_z=-100.)
+        parser.tool_items = TOOLS
+        playback = StockPlayback(parser.parse(code), TOOLS)
+        self.assertFalse(parser.warnings)
+        self.assertFalse(parser.collisions)
+        return parser, playback
+
+    def test_face_allowance_and_stops(self):
+        parser, playback = self.sample("fanuc_stops.nc")
+        self.assertEqual([s.kind for s in parser.stops.values()], ["optional", "pause", "end"])
+        self.assertEqual(playback.at(0).at(0.25), (0., 34.))
+        self.assertIsNone(playback.at().at(0.25))
+        self.assertEqual(playback.at().at(-0.25), (0., 34.))
+
+    def test_two_diameters_survive_a_rewind(self):
+        parser, playback = self.sample("fanuc_two_diameters.nc")
+        # First turn to 32 over 28 mm. Then turn the front 12 mm to 30.
+        def diameters(count):
+            stock = playback.at(count)
+            return [stock.at(z)[1] for z in (-6., -20., -35.)]
+
+        first = next(i for i, move in enumerate(parser.toolpath.moves, 1)
+                     if move.end == (32., -28.))
+        self.assertEqual(diameters(None), [30., 32., 34.])
+        self.assertEqual(diameters(first), [32., 32., 34.])
+        self.assertEqual(diameters(0), [34., 34., 34.])
+        self.assertEqual(diameters(None), [30., 32., 34.])
 
 
 class PlaybackTests(unittest.TestCase):

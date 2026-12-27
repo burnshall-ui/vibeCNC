@@ -572,7 +572,7 @@ class LayoutTests(PanelCase):
 class PlaybackPanelTests(PanelCase):
     """The position display and the timeline, as the playback drives them."""
 
-    # Line 4 is a G71: one block, several moves.
+    # Line 5 is a G71: one block, several moves.
     CYCLE = "\n".join([
         "G18 G21 G99",
         "G00 X52. Z2.",
@@ -596,6 +596,54 @@ class PlaybackPanelTests(PanelCase):
     def step(self, win):
         win._sim_step()
         win.plotter._finish_glide()
+
+    def test_only_executable_stops_interrupt_playback(self):
+        win = self.window()
+        win.btnOptStop.setChecked(True)
+        win.editor.setPlainText("(M30)\nG00 X40. ; M01\nM010\nM300\nN50M1\nM00\nM99\nG00 X90.")
+        self.start(win)
+        for _ in range(4):
+            self.step(win)
+            self.assertEqual(win.sim_state, "RUNNING")
+        self.step(win)
+        self.assertEqual((win.sim_state, win.sim_shown_line), ("PAUSED", 5))
+        win.btnOptStop.setChecked(False)
+        self.start(win)
+        self.step(win)
+        self.assertEqual((win.sim_state, win.sim_shown_line), ("PAUSED", 6))
+        self.start(win)
+        self.step(win)
+        self.assertEqual(win.sim_state, "STOPPED")
+        self.assertIn("M99", self.log(win)[-1])
+
+    def test_start_uses_the_edit_even_before_the_plot_timer_fires(self):
+        win = self.window()
+        win.editor.setPlainText("G00 X66. Z4.\nM01\nM2")
+        self.start(win)
+        self.step(win)
+        self.assertEqual(win.plotter._tool_point(), (66., 4.))
+        self.step(win)
+        self.assertEqual(win.sim_state, "RUNNING")
+        self.step(win)
+        self.assertEqual(win.sim_state, "STOPPED")
+
+    def test_editing_a_held_program_discards_the_old_position(self):
+        win = self.window()
+        win._sim_seek(2)
+        win.editor.clear()
+        self.assertEqual(win.sim_state, "STOPPED")
+        self.assertIsNone(win.timeline.made)
+        win.plotter._do_update()
+        self.assertFalse(win.timeline.weights)
+        self.assertFalse(win.plotter.toolpath.moves)
+
+    def test_seeking_to_zero_resets_the_readout_and_the_playhead(self):
+        win = self.window()
+        win._sim_seek(2)
+        win._sim_seek(0)
+        self.assertEqual(win.timeline.made, 0)
+        self.assertEqual(win.dro.text()['x'], '')
+        self.assertEqual(win.sim_current_line, 0)
 
     def test_the_display_follows_the_playback(self):
         win = self.window()

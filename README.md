@@ -90,9 +90,15 @@ programs may leave the shop.
 
 ## Usage
 
-1. Open a program (Ctrl+O) or write one.
+1. Open a program (Ctrl+O) or write one. Two simulation fixtures exercise
+   [facing and program stops](tests/fixtures/fanuc_stops.nc) and
+   [two outside diameters](tests/fixtures/fanuc_two_diameters.nc).
+   Both use the FANUC system A profile and assume an external turning tool
+   at T01. They have only been tested in the simulator.
 2. **CYCLE START** (Space) runs the simulation, **FEED HOLD** (F) pauses it,
    Esc resets. A click on the timeline under the simulation jumps there.
+   M00 pauses every time. M01 pauses when OPT STOP is on. Editing the
+   program or changing the tool library resets playback.
 3. Ctrl+L lints the program. **AI ANALYZE** lints it and asks the model for a
    review.
 4. Describe what you need in the assist box and press **AI GENERATE**
