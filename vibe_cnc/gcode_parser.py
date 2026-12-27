@@ -236,7 +236,7 @@ class GCodeParser:
                 'wcs': self.wcs, 'spindle': self.spindle, 'tool': self.tool,
                 's': self.s, 's_max': self.s_max, 'f': self.f}
 
-    def _warn(self, line_num: int, code: str, message: str):
+    def _warn(self, line_num: int, code: str, message: str, *, depth_word=None):
         """Records a geometry problem instead of silently drawing nothing.
 
         Once: a cycle contour is read by its roughing cycle, again by the G70
@@ -244,6 +244,8 @@ class GCodeParser:
         one bad block would otherwise be reported two or three times.
         """
         warning = {'line': line_num, 'code': code, 'message': message}
+        if depth_word:
+            warning['depth_word'] = depth_word
         if warning not in self.warnings:
             self.warnings.append(warning)
 
@@ -863,7 +865,7 @@ class GCodeParser:
         # no word about it, and the linter, which reads only these warnings,
         # had nothing to report. Its line numbers are the program's.
         for w in reader.warnings:
-            self._warn(w['line'], w['code'], w['message'])
+            self._warn(w['line'], w['code'], w['message'], depth_word=w.get('depth_word'))
 
         if len(points) < 2:
             self._warn(line_num, 'CYCLE_NO_CONTOUR',
@@ -1076,11 +1078,11 @@ class GCodeParser:
 
         if height is None or height <= 0.0:
             self._warn(line_num, 'CYCLE_NO_DEPTH',
-                       'G76 without a thread height (P) — nothing to cut')
+                       'G76 without a thread height (P) — nothing to cut', depth_word=('G76', 'P'))
             return
         if first is None or first <= 0.0:
             self._warn(line_num, 'CYCLE_NO_DEPTH',
-                       'G76 without a first depth of cut (Q) — nothing to cut')
+                       'G76 without a first depth of cut (Q) — nothing to cut', depth_word=('G76', 'Q'))
             return
         if end_x == start_x or end_z == start_z:
             self._warn(line_num, 'CYCLE_NO_PASS',
@@ -1200,7 +1202,7 @@ class GCodeParser:
         if peck is None or peck <= 0.0:
             self._warn(line_num, 'CYCLE_NO_DEPTH',
                        f"{name} without a depth of cut per peck ({layout['peck_word']}) "
-                       "— nothing to cut")
+                       "— nothing to cut", depth_word=(name, layout['peck_word']))
             return
         width = abs(end[across] - start[across]) / self._AXIS_SCALE[across]
         if width > 0.0 and (step is None or step <= 0.0):

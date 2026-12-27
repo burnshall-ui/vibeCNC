@@ -622,6 +622,20 @@ class CardRuleTests(unittest.TestCase):
     def test_a_negative_depth_of_cut_is_found_the_parser_reads_it_as_positive(self):
         self.assertEqual(self.found("G71 U-2. R0.5"), [(1, "U-2.")])
 
+    def test_a_bad_feed_cannot_hide_a_missing_depth(self):
+        for call, letter in (("G76 X20. Z-10. P900 F0", "Q"), ("G75 X20 F0", "P"),
+                             ("G74 Z-10 F0", "Q")):
+            with self.subTest(call=call):
+                found = LintEngine(make_cfg()).run_all(call, snippet=True)
+                self.assertEqual([f.rule for f in found], ["VALUE_RANGE", "CYCLE_NO_DEPTH"])
+                self.assertIn(f"({letter})", found[1].message)
+
+    def test_setup_and_failed_call_are_two_locations(self):
+        code = "G00 X40\nG71 U0\nG71 P10 Q20\nN10 G00 X30\nN20 G01 Z-5"
+        found = LintEngine(make_cfg()).run_all(code, snippet=True)
+        self.assertEqual([(f.line, f.rule) for f in found],
+                         [(2, "VALUE_RANGE"), (3, "CYCLE_NO_DEPTH")])
+
     def test_a_thread_without_height_is_one_finding_not_two(self):
         # The parser says "nothing to cut" on the same line; the card names P.
         engine = LintEngine(make_cfg())

@@ -270,7 +270,7 @@ class LintEngine:
         #    chuck, and where the tool stands when the turret indexes and
         #    when the program ends
         if parser is not None:
-            finds.extend(self._parser_findings(parser))
+            finds.extend(self._parser_findings(parser, finds))
             finds.extend(self._tool_change_findings(parser, lines))
             if not snippet:
                 finds.extend(self._retract_findings(parser, lines))
@@ -289,10 +289,6 @@ class LintEngine:
         # Sorting is stable, so findings sharing a line keep the order the
         # rules above produced them in.
         finds = self._dedupe(finds)
-        # A zero depth on the block that carries it is one fault, and the card
-        # names the word; the parser's "nothing to cut" on the same line goes.
-        named = {f.line for f in finds if f.rule == "VALUE_RANGE"}
-        finds = [f for f in finds if not (f.rule == "CYCLE_NO_DEPTH" and f.line in named)]
         finds.sort(key=lambda f: f.line)
         return finds
 
@@ -635,7 +631,7 @@ class LintEngine:
         return any(self._G28_G30.search(self._strip_comments(lines[i]))
                    for i in range(after, upto))
 
-    def _parser_findings(self, parser) -> List[Diagnostic]:
+    def _parser_findings(self, parser, existing) -> List[Diagnostic]:
         """Warnings the parser records while building the toolpaths, and the
         moves it found running into the chuck.
 
@@ -645,9 +641,14 @@ class LintEngine:
         collisions were drawn in the plot and nowhere else, so a program that
         ran into the chuck came through the linter without a word.
         """
+        # Only a range failure on the very same depth explains the missing
+        # pass. A bad feed or a depth on a setup line is a separate finding.
+        named = {(f.line, (f.related_code, f.token[0])) for f in existing
+                 if f.rule == "VALUE_RANGE" and f.token}
         finds = [self._f(w["line"], self.PARSER_SEVERITY.get(w["code"], WARNING),
                          w["code"], w["message"])
-                 for w in parser.warnings]
+                 for w in parser.warnings
+                 if (w["line"], w.get("depth_word")) not in named]
         if self.chuck_z is not None:
             finds.extend(self._collisions(parser))
         return finds
