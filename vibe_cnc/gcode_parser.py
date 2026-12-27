@@ -10,6 +10,9 @@ from .arc_geometry import sample_arc
 from .collision import first_collision_span, hits_chuck
 from .compensation import ArcTooTight, intersect_corners, left_normal, offset_arc, offset_segment
 from .fanuc_blocks import Block, BlockStop, read_blocks, tool_station
+from .fanuc_cycles import (AXIS_SCALE, GROOVE_PECK_LIMIT, PATTERN_PASS_LIMIT, THREAD_PASS_LIMIT,
+                           box_corners, pattern_passes, peck_moves, roughing_levels, roughing_pass,
+                           thread_depths, thread_moves)
 from .ir import Arc, Move, Stock, ToolChange, Toolpath
 from .tool_data import insert_radius, nose_direction_of, nose_offset
 
@@ -46,25 +49,14 @@ BOX_CYCLE_CODES = frozenset({90, 92, 94})
 # works the passes out itself.
 THREADING_CODES = frozenset({76})
 
-# More passes than this is a slip, not a thread: a first cut of 0.001 asks for
-# hundreds of thousands, and drawing them would hang the window.
-THREAD_PASS_LIMIT = 200
-
 # The pattern repeating cycle: the contour between P and Q, run again and
 # again, each pass closer to it. Made for forgings and castings, whose
 # material already follows the shape.
 PATTERN_CODES = frozenset({73})
 
-# More passes than this is a slip, as for a thread.
-PATTERN_PASS_LIMIT = 200
-
 # The peck cycles. G75 pecks in X and steps along Z, a groove in the diameter;
 # G74 pecks along Z and steps in X, a groove in the face or a deep hole.
 GROOVING_CODES = frozenset({74, 75})
-
-# The same guard for a groove. A wide groove deep in small pecks is a few
-# hundred; a P1 (one micron) is tens of thousands and hangs the window.
-GROOVE_PECK_LIMIT = 1000
 
 
 class GCodeParser:
@@ -618,13 +610,8 @@ class GCodeParser:
                        f'{PATTERN_PASS_LIMIT} are drawn; check R')
 
         start = (self.x, self.z)
-        for n in range(1, min(passes, PATTERN_PASS_LIMIT) + 1):
-            # From all of the relief on the first pass to none on the last;
-            # a single pass is the last. The relief is a radius, X a diameter.
-            share = (passes - n) / (passes - 1) if passes > 1 else 0.0
-            shift_x = 2.0 * self.pattern_relief_x * share + allowance_x
-            shift_z = self.pattern_relief_z * share + allowance_z
-            shifted = [(x + shift_x, z + shift_z) for (x, z) in contour]
+        for shifted in pattern_passes(contour, passes, self.pattern_relief_x,
+                                      self.pattern_relief_z, allowance_x, allowance_z):
             self._follow_contour(shifted, line_num)
             self._record_move('rapid', (self.x, self.z), start, line_num)
             self.x, self.z = start
@@ -656,39 +643,20 @@ class GCodeParser:
         level, travel = (0, 1) if code == 71 else (1, 0)
         start = (self.x, self.z)
 
-        # Which way the passes march, and which way they cut, is read off the
-        # contour rather than off the sign of the allowance: turning outside
-        # goes down in diameter, boring goes up, and the contour says which.
-        # What counts is where it goes from the start point, A to A' in
-        # B-64604EN-1/01, 4.2.1 -- on the programmed contour: the allowance
-        # can move a point that is level with the start past it. A first point
-        # level with the start says nothing, so the next one that is not does.
-        toward = next((point[level] - start[level] for point in contour
-                       if abs(point[level] - start[level]) > 1e-6), 0.0)
-        levels = [point[level] for point in rough]
-        far = min(levels) if toward < 0.0 else max(levels)
-        # U of the first block is a depth in radius, so a G71 layer is twice
-        # that in diameter. G72 steps along Z, where the word means itself.
-        step = self.cycle_depth * (2.0 if level == 0 else 1.0)
-        step = abs(step) if far > start[level] else -abs(step)
-
-        passes = []
-        position = start[level] + step
-        while (position - far) * (1.0 if step > 0 else -1.0) < 0.0:
-            passes.append(position)
-            position += step
-        # No pass on the contour itself: what the last layer leaves standing is
-        # exactly what the contour run at the end of the cycle takes off.
-
         # The contour runs the way the passes cut -- towards the chuck for
         # G71, towards the centre line for G72. Reading the direction off it
         # beats comparing against the start position, which says nothing when
         # the contour begins level with it.
         forward = 1.0 if rough[-1][travel] > rough[0][travel] else -1.0
 
-        for value in passes:
-            self._one_roughing_pass(value, level, travel, start, rough,
-                                    forward, line_num)
+        for value in roughing_levels(contour, rough, start, level, self.cycle_depth):
+            entry, end, corner, back = roughing_pass(
+                value, level, travel, start, rough, forward, self.cycle_retract)
+            self._record_move('rapid', (self.x, self.z), entry, line_num)
+            self._record_move('cut', entry, end, line_num)
+            self._record_move('cut', end, corner, line_num)
+            self._record_move('rapid', corner, back, line_num)
+            self.x, self.z = back
 
         # The last thing the cycle does is follow the roughed contour once.
         self._follow_contour(rough, line_num)
@@ -745,38 +713,6 @@ class GCodeParser:
                    f'{names[level]} in the first contour block, cannot cut a pocket: the passes '
                    'run through the finished shape')
 
-    def _one_roughing_pass(self, value, level, travel, start, rough, forward,
-                           line_num):
-        """One layer: in to the depth, cut until the contour stops it, escape at
-        45 degrees at feed, return to the start in rapid."""
-        limit = self._contour_limit(rough, level, travel, value, forward)
-        if limit is None:
-            return
-
-        def point(level_value, travel_value):
-            return ((level_value, travel_value) if level == 0
-                    else (travel_value, level_value))
-
-        entry = point(value, start[travel])
-        end = point(value, limit)
-        self._record_move('rapid', (self.x, self.z), entry, line_num)
-        self._record_move('cut', entry, end, line_num)
-
-        # Escape by R at 45 degrees, away from the wall that stopped the pass,
-        # at cutting feed: B-64604EN-1/01, 4.2.1, type I (3) and type II (3);
-        # G72 is the same (4.2.2). It was drawn as a rapid. Only the way back
-        # to the start is a rapid. R is a radius, so whichever of the two
-        # moves runs in X is twice it on the diameter: G71 escapes outwards in
-        # X, G72 back along X -- where it used to go R/2, 63 degrees, not 45.
-        away = self.cycle_retract * (1.0 if start[level] > value else -1.0)
-        back = -self.cycle_retract * forward
-        corner = point(value + away * (2.0 if level == 0 else 1.0),
-                       limit + back * (2.0 if travel == 0 else 1.0))
-        self._record_move('cut', end, corner, line_num)
-        self._record_move('rapid', corner, point(corner[level], start[travel]),
-                          line_num)
-        self.x, self.z = point(corner[level], start[travel])
-
     def _follow_contour(self, rough, line_num, kind='cut'):
         """Runs the contour once: how a roughing cycle ends, and all a G70 does."""
         self._record_move('rapid', (self.x, self.z), rough[0], line_num)
@@ -785,35 +721,6 @@ class GCodeParser:
             self._record_move(kind, previous, current, line_num)
             previous = current
         self.x, self.z = previous
-
-    @staticmethod
-    def _contour_limit(rough, level, travel, value, forward):
-        """How far a pass at `value` gets before the contour is in the way.
-
-        The pass stops at the first material it meets, which is the crossing
-        that comes first along the direction of travel. With no crossing at all
-        the layer clears the whole contour and runs to its far end. This is the
-        type I reading of the cycle: material behind a pocket is left for a
-        later layer rather than undercut.
-        """
-        crossings = []
-        for first, second in zip(rough, rough[1:]):
-            low, high = sorted((first[level], second[level]))
-            if low - 1e-9 <= value <= high + 1e-9:
-                span = second[level] - first[level]
-                if abs(span) < 1e-12:
-                    crossings.extend((first[travel], second[travel]))
-                else:
-                    ratio = (value - first[level]) / span
-                    crossings.append(first[travel]
-                                     + ratio * (second[travel] - first[travel]))
-
-        if not crossings:
-            # Nothing at this level: the layer runs past the whole contour.
-            beyond = [point[travel] for point in rough]
-            return max(beyond) if forward > 0 else min(beyond)
-
-        return min(crossings) if forward > 0 else max(crossings)
 
     def _contour_points(self, first_block, last_block, line_num, code):
         """Contour between two N numbers plus its line range, arcs sampled.
@@ -934,18 +841,7 @@ class GCodeParser:
         if taper is not None:
             self.cycle_taper = taper
 
-        if mode == 'G94':
-            # R is the taper along Z: how far the start of the facing pass
-            # lies from its end (sign as for G90; the sign table of the
-            # manual, 4.1.3.2, was not compared).
-            entry = (start_x, target_z + self.cycle_taper)
-            corner = (target_x, start_z)
-        else:
-            # R is the taper: the difference in *radius* between the start of
-            # the cut and its end, so the entry diameter is that much wider.
-            entry = (target_x + 2.0 * self.cycle_taper, start_z)
-            corner = (start_x, target_z)
-
+        entry, corner = box_corners(mode, (start_x, start_z), (target_x, target_z), self.cycle_taper)
         if (target_x, target_z) == (start_x, start_z) and entry == (start_x, start_z):
             self._warn(line_num, 'CYCLE_NO_PASS',
                        f'{mode} without a target — nothing to cut')
@@ -966,7 +862,7 @@ class GCodeParser:
     # The first block says how the passes are made, the second says where the
     # thread is. Only the second moves anything. What is drawn follows the
     # 0i-F lathe manual (B-64604EN-1/01, 4.2.7): the depth after n passes is
-    # the first cut * sqrt(n) (see _thread_depths), and the control feeds in
+    # the first cut * sqrt(n) (see thread_depths), and the control feeds in
     # along one flank. That shifts each pass a fraction of a millimetre along
     # Z; which flank is not something to guess at, so the in-feed is drawn
     # straight in. Not checked on the machine.
@@ -1015,32 +911,6 @@ class GCodeParser:
         if allowance is not None:
             self.thread_allowance = allowance
 
-    def _thread_depths(self, height, first):
-        """Depth of every pass, from the crest inwards, in the order they are cut.
-
-        The roughing passes get shallower. The first is `first` deep and the
-        control keeps the amount of material per pass about equal; for a V
-        thread that makes the depth after n passes first * sqrt(n), so each
-        pass adds first * (sqrt(n) - sqrt(n-1)). A pass never adds less than
-        dmin, which is why the sequence ends in equal steps. Roughing stops
-        short of the full height by the finishing allowance. Then come the
-        finishing passes, all at the full height: the first takes off the
-        allowance and the rest spring off what the tool pushed aside.
-
-        Returns (depths, complete); incomplete means the pass limit was hit.
-        """
-        roughing_to = max(height - self.thread_allowance, 0.0)
-        depths, depth, n = [], 0.0, 0
-        while roughing_to - depth > 1e-9:
-            if len(depths) >= THREAD_PASS_LIMIT:
-                return depths, False
-            n += 1
-            step = max(first * (math.sqrt(n) - math.sqrt(n - 1)), self.thread_min_depth)
-            depth = min(depth + step, roughing_to)
-            depths.append(depth)
-        depths.extend([height] * self.thread_finishes)
-        return depths, True
-
     def _expand_multipass_thread(self, line, line_num):
         """G76 X Z R P Q F: the thread, as every pass it takes.
 
@@ -1080,42 +950,16 @@ class GCodeParser:
                        f'first block) is not smaller than the thread height ({height:g} mm, P) '
                        '— the whole height would be cut in one pass')
 
-        depths, complete = self._thread_depths(height, first)
+        depths, complete = thread_depths(height, first, self.thread_allowance,
+                                         self.thread_min_depth, self.thread_finishes)
         if not complete:
             self._warn(line_num, 'CYCLE_TOO_MANY_PASSES',
                        f'G76 would take more than {THREAD_PASS_LIMIT} passes — '
                        'only that many are drawn; check P and Q')
 
-        # X is a diameter and the thread height a radius. An external thread
-        # feeds towards the centre line, so its end diameter is the root and
-        # the crest is a full height outside it; an internal one is the other
-        # way round.
-        inwards = -1.0 if end_x < start_x else 1.0
-        crest_x = end_x - inwards * 2.0 * height
-        towards = 1.0 if end_z > start_z else -1.0
-        runout = 0.0
-        if lead:
-            runout = min(self.thread_runout * 0.1 * lead, abs(end_z - start_z))
-
-        for depth in depths:
-            x_end = crest_x + inwards * 2.0 * depth
-            x_in = x_end + 2.0 * taper     # the taper makes the start wider
-            self._record_move('rapid', (start_x, start_z), (x_in, start_z), line_num)
-            if runout > 0.0:
-                # The last stretch leaves the thread at 45 degrees: as far out
-                # as it is along, so the tool is clear when it reaches the end.
-                z_out = end_z - towards * runout
-                x_out = x_in + (x_end - x_in) * (z_out - start_z) / (end_z - start_z)
-                x_clear = x_out - inwards * 2.0 * runout
-                x_clear = (min if inwards < 0 else max)(x_clear, start_x)
-                self._record_move('thread', (x_in, start_z), (x_out, z_out), line_num)
-                self._record_move('thread', (x_out, z_out), (x_clear, end_z), line_num)
-                x_last = x_clear
-            else:
-                self._record_move('thread', (x_in, start_z), (x_end, end_z), line_num)
-                x_last = x_end
-            self._record_move('rapid', (x_last, end_z), (start_x, end_z), line_num)
-            self._record_move('rapid', (start_x, end_z), (start_x, start_z), line_num)
+        for kind, start, end in thread_moves((start_x, start_z), (end_x, end_z), depths,
+                                              height, taper, lead, self.thread_runout):
+            self._record_move(kind, start, end, line_num)
 
     # --- Peck grooving and drilling (G74, G75) ---------------------------------
     #
@@ -1148,8 +992,6 @@ class GCodeParser:
         74: {'along': 1, 'peck_word': 'Q', 'step_word': 'P', 'cut': 'hole or groove'},
     }
     _AXIS_NAMES = ('X', 'Z')
-    # X is a diameter, so an amount given as a radius counts twice along it.
-    _AXIS_SCALE = (2.0, 1.0)
 
     def _read_peck_cycle(self, line, code, line_num):
         """The block with an end point cuts; the other sets the return."""
@@ -1187,7 +1029,7 @@ class GCodeParser:
                        f"{name} without a depth of cut per peck ({layout['peck_word']}) "
                        "— nothing to cut", depth_word=(name, layout['peck_word']))
             return
-        width = abs(end[across] - start[across]) / self._AXIS_SCALE[across]
+        width = abs(end[across] - start[across]) / AXIS_SCALE[across]
         if width > 0.0 and (step is None or step <= 0.0):
             article = 'an' if across == 0 else 'a'
             self._warn(line_num, 'CYCLE_NO_PASS',
@@ -1195,17 +1037,7 @@ class GCodeParser:
                        f"along it ({layout['step_word']}) — nothing to cut")
             return
 
-        def point(along_value, across_value):
-            p = [0.0, 0.0]
-            p[along], p[across] = along_value, across_value
-            return tuple(p)
-
-        # Into the material and out again: towards the centre line for an
-        # external groove, away from it for an internal one, towards the chuck
-        # in the face. A return goes the other way and never past the start.
-        scale = self._AXIS_SCALE[along]
-        inwards = -1.0 if end[along] < start[along] else 1.0
-        depth = abs(end[along] - start[along]) / scale
+        depth = abs(end[along] - start[along]) / AXIS_SCALE[along]
         peck_count = math.ceil(depth / peck - 1e-9)
         plunge_count = math.ceil(width / step - 1e-9) + 1 if width > 0.0 else 1
         if peck_count * plunge_count > GROOVE_PECK_LIMIT:
@@ -1213,41 +1045,9 @@ class GCodeParser:
                        f'{name} would take more than {GROOVE_PECK_LIMIT} pecks — '
                        'only that many are drawn; check P and Q')
 
-        # The last peck and the last plunge land exactly on the programmed
-        # bottom and end, not on a multiple of the step that rounds near them.
-        # Past the limit the pecks stop where they stop: no jump to the bottom
-        # that the program never made.
-        pecks = [start[along] + inwards * scale * peck * k
-                 for k in range(1, min(peck_count, GROOVE_PECK_LIMIT) + 1)]
-        if peck_count <= GROOVE_PECK_LIMIT:
-            pecks[-1] = end[along]
-        towards = 1.0 if end[across] > start[across] else -1.0
-        back_to = min if inwards < 0 else max
-
-        budget = GROOVE_PECK_LIMIT
-        at = start[across]
-        for plunge in range(plunge_count):
-            if budget <= 0:
-                break
-            plunge_at = (end[across] if plunge == plunge_count - 1 else
-                         start[across] + towards * self._AXIS_SCALE[across] * step * plunge)
-            self._record_move('rapid', point(start[along], at), point(start[along], plunge_at),
-                              line_num)
-            at, depth_now = plunge_at, start[along]
-            for n, peck_to in enumerate(pecks):
-                if budget <= 0:
-                    break
-                budget -= 1
-                self._record_move('cut', point(depth_now, at), point(peck_to, at), line_num)
-                depth_now = peck_to
-                if n < len(pecks) - 1 and self.groove_retract > 0.0:
-                    returned = back_to(peck_to - inwards * scale * self.groove_retract,
-                                       start[along])
-                    self._record_move('rapid', point(depth_now, at), point(returned, at),
-                                      line_num)
-                    depth_now = returned
-            self._record_move('rapid', point(depth_now, at), point(start[along], at), line_num)
-        self._record_move('rapid', point(start[along], at), start, line_num)
+        for kind, a, b in peck_moves(start, end, along, peck, step, self.groove_retract,
+                                     peck_count, plunge_count):
+            self._record_move(kind, a, b, line_num)
 
     # --- Tool nose radius compensation ----------------------------------
     #
