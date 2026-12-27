@@ -32,7 +32,13 @@ class ToolModel(QAbstractTableModel):
         changes the row count, which layoutChanged does not cover.
         """
         self.beginResetModel()
-        payload = load_tools_json()
+        try:
+            payload = load_tools_json(strict=True)
+            self.tools_available = True
+        except (OSError, ValueError):
+            payload = {"tool_table": []}
+            self.tools_available = False
+        self.payload = payload
         self.rows = tool_rows(payload)
         self.tool_data = tools_by_number(payload)
         self.endResetModel()

@@ -1,6 +1,5 @@
 # gcode_plotter.py — 2D workpiece visualization for Fanuc lathes
 import math
-import hashlib
 import time
 import numpy as np
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QMenu
@@ -140,18 +139,17 @@ class GCodePlotterWidget(QWidget):
     motion = pyqtSignal(float, float, int, float, str)
 
     def __init__(self, colors: dict, chuck_z: float = -5.0,
-                 chuck_diameter: float = None, parent=None):
+                 chuck_diameter: float = None, parent=None, *, tools=None):
         super().__init__(parent)
         self.colors = colors
-        self.parser = GCodeParser(chuck_z=chuck_z, chuck_diameter=chuck_diameter)
+        self.parser = GCodeParser(chuck_z=chuck_z, chuck_diameter=chuck_diameter, tools=tools)
         self.current_line = None
         # What the parser made of the program (ir.Toolpath), None until a
         # program is parsed, and the chuck collisions it found.
         self.toolpath = None
         self._collisions = ()
         self.highlight_artist = None  # Red marker for current line
-        self._last_code_hash = None  # Hash of the last drawn code
-        self._plot_drawn = False  # Flag: Plot was drawn
+        self._drawn_code = None
         self._last_xlim = None  # Last X-limits for zoom stabilization
         self._last_ylim = None  # Last Y-limits for zoom stabilization
         self._manual_zoom = False  # Flag: User zoomed manually
@@ -786,23 +784,15 @@ class GCodePlotterWidget(QWidget):
 
     def _do_update(self):
         """Performs the actual plot update"""
-        if not self.pending_code:
+        if self.pending_code is None or self.pending_code == self._drawn_code:
             return
-
-        # Calculate hash - only redraw if code has changed
-        code_hash = hashlib.md5(self.pending_code.encode('utf-8')).hexdigest()
-
-        if code_hash == self._last_code_hash and self._plot_drawn:
-            # Code has not changed - no redraw necessary
-            return
-
-        self._last_code_hash = code_hash
-        self._plot_drawn = True
 
         # Parse G-Code
         self.toolpath = self.parser.parse(self.pending_code)
         self._collisions = tuple(self.parser.collisions)
+        self._drawn_code = self.pending_code
         self._index_moves()
+        self._stock_cache = None
         self._stock_playback = StockPlayback(self.toolpath, self.parser.tool_items)
         self._changes = sorted((change.line, change.tool)
                                for change in self.toolpath.tool_changes)
@@ -1204,7 +1194,7 @@ class GCodePlotterWidget(QWidget):
         # tolerates, so the old limits would otherwise survive the reset.
         self._last_xlim = None
         self._last_ylim = None
-        self._last_code_hash = None  # Invalidate cache
+        self._drawn_code = None
         if self.pending_code:
             self._do_update()
 
@@ -1306,6 +1296,13 @@ class GCodePlotterWidget(QWidget):
 
         self._draw_highlight()
         self._render_motion()
+
+    def set_tools(self, tools: dict):
+        """Invalidate compensation, tool outlines and stock after a library edit."""
+        self.parser.source = None
+        self.parser.tool_items = tools
+        self._drawn_code = None
+        self._do_update()
 
     def set_gcode(self, gcode: str):
         """Sets G-code and updates plot immediately"""

@@ -68,7 +68,7 @@ class LintEngine:
         # names its file and key: linting with half the rules would look clean.
         self.cards = load_specs().cycles
 
-    def run_all(self, code: str, snippet: bool = False) -> List[Diagnostic]:
+    def run_all(self, code: str, snippet: bool = False, *, parsed=None) -> List[Diagnostic]:
         """Every finding, in program order.
 
         snippet: the code is a piece of a program (see is_snippet), so the
@@ -77,7 +77,7 @@ class LintEngine:
         apply. The caller decides; an analysis of the editor is always of a
         program, so one that merely lost its M30 still has its header checked.
         """
-        parser, failure = self._parse(code)
+        parser, failure = self._parse(code, parsed)
         lines = parser.blocks if parser is not None else read_blocks(code)
         finds = []
         # 1) Header presence.
@@ -431,15 +431,22 @@ class LintEngine:
                 unique.append(f)
         return unique
 
-    def _parse(self, code: str):
-        """(parser, None) with the parser run over the code, or (None, what
-        went wrong) when it choked."""
+    def _parse(self, code: str, parsed):
+        """Reuse only a completed plot of this input on the same machine.
+
+        An edit can beat the redraw timer. Read that edit with the editor's
+        tool snapshot without mutating its plot. AI drafts pass no plot.
+        """
         try:
             from .gcode_parser import GCodeParser
-            if self.chuck_z is not None:
-                parser = GCodeParser(chuck_z=float(self.chuck_z), chuck_diameter=self.chuck_diameter)
-            else:
-                parser = GCodeParser()
+            z = float(self.chuck_z) if self.chuck_z is not None else -5.0
+            diameter = self.chuck_diameter if (self.chuck_diameter or 0) > 0 else None
+            if (parsed is not None and parsed.source == code
+                    and parsed.chuck_z == z and parsed.chuck_diameter == diameter):
+                return parsed, None
+            parser = GCodeParser(z, diameter, tools=parsed.tool_items if parsed else None)
+            if parsed is not None:
+                parser.tools_available = parsed.tools_available
             parser.parse(code)
         except Exception as e:
             # Linting must never fail because the parser choked on something,

@@ -86,6 +86,29 @@ class PanelCase(unittest.TestCase):
 class OperatorPanelTests(PanelCase):
     # --- run state ---
 
+    def test_lint_uses_the_plot_only_while_it_matches_the_editor(self):
+        win = self.window()
+        parser = win.plotter.parser
+        with mock.patch("vibe_cnc.tool_data.load_tools_json", side_effect=AssertionError("reload")):
+            with mock.patch.object(type(parser), "parse", side_effect=AssertionError("reparse")):
+                win.lint_only()
+            win.editor.setPlainText("G70 P10")
+            win.lint_only()
+        self.assertIn("G70 missing Q", win.chat.toPlainText())
+
+    def test_edited_tip_is_shared_by_the_plot_and_the_linter(self):
+        win = self.window()
+        code = "T0101\nG42 G01 X20\nG40\nM30"
+        win.editor.setPlainText(code)
+        win.plotter.set_gcode(code)
+        for radius in (0, 0.8):
+            tool = {"t": 1, "insert_radius_mm": radius, "nose_direction": "2"}
+            with mock.patch("vibe_cnc.tool_model.load_tools_json", return_value={"tool_table": [tool]}):
+                win.table.model().reload()
+            self.assertEqual(bool(win.plotter.toolpath.compensated), bool(radius))
+            found = win.linter.run_all(code, parsed=win.plotter.parser)
+            self.assertEqual(any(f.rule == "TNR_NO_RADIUS" for f in found), not radius)
+
     def test_the_display_starts_at_stop(self):
         self.assertEqual(self.window().lblRunState.text(), "● STOP")
 

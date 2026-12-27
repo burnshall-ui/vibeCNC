@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from vibe_cnc.settings_manager import SettingsManager
-from vibe_cnc.tool_model import ToolModel, load_tools_json
+from vibe_cnc.tool_model import ToolModel
 from vibe_cnc.macro_model import MacroModel
 from vibe_cnc.gcode_highlighter import GCodeHighlighter, GCodeEditor, TitlePanel
 from vibe_cnc.diagnostics import blocking, errors, summary
@@ -182,13 +182,16 @@ class Main(QMainWindow):
         chuck_z = machine.get('chuck_z_limit', -5.0)
         chuck_diameter = machine.get('chuck_diameter')
         self.plotter = GCodePlotterWidget(self.cfg_colors, chuck_z=chuck_z,
-                                          chuck_diameter=chuck_diameter)
+                                          chuck_diameter=chuck_diameter,
+                                          tools=self.table.model().tool_data)
+        self.plotter.parser.tools_available = self.table.model().tools_available
         # The position display above the picture, the timeline below it.
         self.dro = DroPanel(self.cfg_colors)
         self.timeline = Timeline(self.cfg_colors)
         simBox = QWidget(); sv = QVBoxLayout(simBox); sv.setContentsMargins(0, 0, 0, 0); sv.setSpacing(0)
         sv.addWidget(self.dro); sv.addWidget(self.plotter, 1); sv.addWidget(self.timeline)
         bottom = TitlePanel("SIMULATION", simBox, self.cfg_colors)
+        self.table.model().modelReset.connect(self._on_tools_changed)
         self.plotter.parsed.connect(self._on_program_parsed)
         self.plotter.motion.connect(self._on_tool_moved)
         self.timeline.seek.connect(self._sim_seek)
@@ -691,6 +694,14 @@ class Main(QMainWindow):
                 text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", piece.strip("\n"))
                 out.append(text.replace("\n", "<br>"))
         return "".join(out)
+
+    def _on_tools_changed(self):
+        """Rebuild the toolpath even when only the active tool's geometry changed."""
+        if self.sim_state != "STOPPED":
+            self._sim_stop()
+        model = self.table.model()
+        self.plotter.parser.tools_available = model.tools_available
+        self.plotter.set_tools(model.tool_data)
 
     def _on_editor_changed(self):
         """Editor change → Plot update (with 500ms debounce)"""
@@ -1195,7 +1206,7 @@ class Main(QMainWindow):
         code = self.editor.toPlainText()
         
         # Auto-Lint before Sim
-        findings = self.linter.run_all(code)
+        findings = self.linter.run_all(code, parsed=self.plotter.parser)
         if findings:
             # Show error markers
             self._mark_findings(findings)
@@ -1238,7 +1249,7 @@ class Main(QMainWindow):
         code = self.editor.toPlainText()
         
         # Lint-Check
-        findings = self.linter.run_all(code)
+        findings = self.linter.run_all(code, parsed=self.plotter.parser)
         if findings:
             self._mark_findings(findings)
             self.status.showMessage(f"⚠️ {summary(findings)} — copied to VM anyway", 5000)
@@ -1266,7 +1277,7 @@ class Main(QMainWindow):
     def lint_only(self):
         """Ctrl+L: Only linting, without AI"""
         code = self.editor.toPlainText()
-        findings = self.linter.run_all(code)
+        findings = self.linter.run_all(code, parsed=self.plotter.parser)
 
         if findings:
             self._mark_findings(findings)
@@ -1286,7 +1297,7 @@ class Main(QMainWindow):
         # showed it as if it had been sent. It stays where it is, for AI
         # GENERATE.
         code = self.editor.toPlainText()
-        findings = self.linter.run_all(code)
+        findings = self.linter.run_all(code, parsed=self.plotter.parser)
         
         if findings:
             self._mark_findings(findings)
@@ -1316,7 +1327,7 @@ class Main(QMainWindow):
         # what the eval measures is what this button sends.
         prompt = build_analysis_prompt(snippet,
                                        read_policies(os.path.join(HERE, "policies.md")),
-                                       load_tools_json(), load_specs(), total)
+                                       self.table.model().payload, load_specs(), total)
         # ask() picks the backend, as for a generation. Choosing it here sent
         # every mode but "claude" to Ollama, "anthropic" included.
         role = "Claude" if backend_of(self.cfg.data['ai']) == 'claude' else "LLM"

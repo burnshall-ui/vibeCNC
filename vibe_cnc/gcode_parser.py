@@ -130,6 +130,7 @@ class GCodeParser:
         # block, the contour and the allowances from the second.
         self.cycle_depth = 0.0
         self.cycle_retract = 0.0
+        self.source = None
         self.blocks = ()
         self._blocks = {}
         self._block_lines = {}
@@ -212,6 +213,7 @@ class GCodeParser:
                                  compensated=tuple(self._compensated),
                                  tool_changes=tuple(self._tool_changes),
                                  stock=stock, skipped=frozenset(self._skip))
+        self.source = gcode
         return self.toolpath
 
     @staticmethod

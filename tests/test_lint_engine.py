@@ -717,6 +717,24 @@ class CardRuleTests(unittest.TestCase):
         self.assertEqual(len(self.found("G75 X26. P1.5 F0.05", "DECIMAL_POINT")), 1)
 
 
+class SharedParseTests(unittest.TestCase):
+    def test_only_the_same_text_and_machine_can_reuse_a_plot(self):
+        from vibe_cnc.gcode_parser import GCodeParser
+        code = "G00 X40 Z-10\nM30"
+        parser = GCodeParser(chuck_z=-50, chuck_diameter=60)
+        path = parser.parse(code)
+        engine = LintEngine(machine_cfg())
+        with patch.object(GCodeParser, "parse", side_effect=AssertionError("parsed twice")):
+            self.assertFalse(engine.run_all(code, parsed=parser))
+        other = LintEngine(machine_cfg(chuck_z=-5))
+        self.assertTrue(rules(other.run_all(code, parsed=parser), "CHUCK_COLLISION"))
+        changed = engine.run_all("G70 P1", parsed=parser)
+        self.assertTrue(rules(changed, "CYCLE_REFERENCE_MISSING"))
+        self.assertTrue(rules(engine.run_all("G32 Z-1"), "SPINDLE_NOT_STARTED"))
+        self.assertIs(parser.toolpath, path)
+        self.assertEqual(parser.program_end["line"], 2)
+
+
 class BlockTests(unittest.TestCase):
     def test_blocks_keep_source_and_number_spelling(self):
         from vibe_cnc.fanuc_blocks import read_blocks
