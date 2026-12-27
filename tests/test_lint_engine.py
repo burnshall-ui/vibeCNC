@@ -427,6 +427,11 @@ class LintEngineParserWarningTests(unittest.TestCase):
         # A piece of a program is drawn by the parser too.
         self.assertEqual(len(rules(piece, "PARSER_FAILED")), 1)
 
+    def test_a_word_reader_failure_is_also_a_parser_failure(self):
+        with patch("vibe_cnc.fanuc_blocks.code_only", side_effect=ValueError("broken word")):
+            found = LintEngine(make_cfg()).run_all("M30", snippet=True)
+        self.assertEqual([f.rule for f in found], ["PARSER_FAILED"])
+
     def test_a_parser_that_reads_the_program_adds_no_failure(self):
         engine = LintEngine(make_cfg())
 
@@ -1055,6 +1060,14 @@ class RunTogetherWordTests(unittest.TestCase):
     def test_a_run_together_g96_is_seen(self):
         self.assertEqual(self.found(self.G96.replace("G96 S180 M03", "N10G96S180M03"),
                                     "G50_BEFORE_G96"), [1])
+
+    def test_a_negative_s_is_not_a_speed_limit(self):
+        from vibe_cnc.gcode_parser import GCodeParser
+        code = "N5G050S-2500\n" + self.G96
+        self.assertEqual(self.found(code, "G50_BEFORE_G96"), [2])
+        parser = GCodeParser()
+        parser.parse(code)
+        self.assertEqual(parser.modal[1]["s_max"], 0)
 
     def test_only_a_g50_with_an_s_is_the_limit(self):
         # G50 X Z sets the coordinate system; it limits nothing.

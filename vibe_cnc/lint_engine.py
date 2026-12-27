@@ -78,8 +78,7 @@ class LintEngine:
         apply. The caller decides; an analysis of the editor is always of a
         program, so one that merely lost its M30 still has its header checked.
         """
-        parser, failure = self._parse(code, parsed)
-        lines = parser.blocks if parser is not None else read_blocks(code)
+        parser, lines, failure = self._parse(code, parsed)
         finds = []
         # 1) Header presence.
         #
@@ -111,7 +110,7 @@ class LintEngine:
         # G50 with an S is the limit -- G50 X Z sets the coordinate system.
         first_g96 = next((i for i, b in enumerate(lines) if 96 in b.g_codes), -1)
         first_g50 = next((i for i, b in enumerate(lines)
-                          if 50 in b.g_codes and b.text("S") is not None), -1)
+                          if 50 in b.g_codes and b.speed is not None), -1)
         if not snippet and first_g96 != -1 and (first_g50 == -1 or first_g50 > first_g96):
             finds.append(Diagnostic(first_g96 + 1, ERROR, "G50_BEFORE_G96",
                                     "G50 S... must precede first G96.", token="G96",
@@ -215,13 +214,14 @@ class LintEngine:
         An edit can beat the redraw timer. Read that edit with the editor's
         tool snapshot without mutating its plot. AI drafts pass no plot.
         """
+        parser = None
         try:
             from .gcode_parser import GCodeParser
             z = float(self.chuck_z) if self.chuck_z is not None else -5.0
             diameter = self.chuck_diameter if (self.chuck_diameter or 0) > 0 else None
             if (parsed is not None and parsed.source == code
                     and parsed.chuck_z == z and parsed.chuck_diameter == diameter):
-                return parsed, None
+                return parsed, parsed.blocks, None
             parser = GCodeParser(z, diameter, tools=parsed.tool_items if parsed else None)
             if parsed is not None:
                 parser.tools_available = parsed.tools_available
@@ -229,8 +229,11 @@ class LintEngine:
         except Exception as e:
             # Linting must never fail because the parser choked on something,
             # but the caller has to say that it did.
-            return None, f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-        return parser, None
+            # Source checks can still read blocks collected before geometry
+            # failed. Never call a failing word reader a second time.
+            failure = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+            return None, parser.blocks if parser else (), failure
+        return parser, parser.blocks, None
 
     def _parser_findings(self, parser, existing) -> List[Diagnostic]:
         """Warnings the parser records while building the toolpaths, and the

@@ -73,6 +73,17 @@ class Block:
         return float(text) if text is not None else None
 
     @property
+    def speed(self) -> int | None:
+        """The simulator reads the unsigned integer part of an S word."""
+        text = self.text("S")
+        if text and text[0].isdigit():
+            try:
+                return int(text.partition(".")[0])
+            except ValueError:
+                return None
+        return None
+
+    @property
     def cycle(self) -> int | None:
         return next((g for g in self.g_codes if 70 <= g <= 76), None)
 

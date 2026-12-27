@@ -339,12 +339,12 @@ class GCodeParser:
         if feed is not None:
             self.f = feed
 
-        speed = line.value('S')
+        speed = line.speed
         if speed is not None:
             if 50 in g_codes:
-                self.s_max = int(speed)
+                self.s_max = speed
             else:
-                self.s = int(speed)
+                self.s = speed
 
         for m in line.m_codes:
             if m in (3, 4, 5):
