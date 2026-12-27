@@ -1183,15 +1183,16 @@ class Main(QMainWindow):
         # Add to Recent Files
         self._add_to_recent_files(target_path)
 
-    # --- Quick Sim (F5) ---
-    def _mark_findings(self, findings):
-        """Marks the lines of ERROR and WARNING findings in the editor. A hint
-        (INFO) is no fault and leaves its line alone."""
+    def _lint_editor(self):
+        """Check the current text and mark only errors and warnings."""
+        code = self.editor.toPlainText()
+        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
         lines = [f.line for f in blocking(findings)]
         if lines:
             self.editor.set_error_lines(lines)
         else:
             self.editor.clear_error_lines()
+        return code, findings
 
     def _findings_html(self, findings) -> str:
         """The findings for the chat, each with its severity in its own colour."""
@@ -1205,36 +1206,23 @@ class Main(QMainWindow):
 
     def quick_sim(self):
         """F5: Quick Sim with CAMotics (Hot-Reload)"""
-        code = self.editor.toPlainText()
-        
-        # Auto-Lint before Sim
-        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
-        if findings:
-            # Show error markers
-            self._mark_findings(findings)
+        code, findings = self._lint_editor()
+        # Warnings stay marked in the editor. Only errors require confirmation.
+        stop = errors(findings)
+        if stop:
+            reply = QMessageBox.question(
+                self,
+                "Lint Errors",
+                f"{summary(findings)} found:\n\n" +
+                "\n".join([f"• Line {f.line}: {f.message}" for f in stop[:5]]) +
+                ("\n..." if len(stop) > 5 else "") +
+                "\n\nSimulate anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                self.status.showMessage(f"❌ Sim cancelled: {summary(findings)}", 5000)
+                return
 
-            # Ask only about an ERROR -- an alarm or a crash. Warnings and
-            # notes are marked in the editor; the simulation is where they get
-            # looked at. It asked from three findings on, whatever they were:
-            # one or two errors went to CAMotics without a word, three notes
-            # stopped it.
-            stop = errors(findings)
-            if stop:
-                reply = QMessageBox.question(
-                    self,
-                    "Lint Errors",
-                    f"{summary(findings)} found:\n\n" +
-                    "\n".join([f"• Line {f.line}: {f.message}" for f in stop[:5]]) +
-                    ("\n..." if len(stop) > 5 else "") +
-                    "\n\nSimulate anyway?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-                )
-                if reply != QMessageBox.StandardButton.Yes:
-                    self.status.showMessage(f"❌ Sim cancelled: {summary(findings)}", 5000)
-                    return
-        else:
-            self.editor.clear_error_lines()
-        
         # Start CAMotics
         self.status.showMessage("⚙️ Starting CAMotics...", 2000)
         ok, msg = self.camotics.quick_sim(code)
@@ -1248,16 +1236,10 @@ class Main(QMainWindow):
     # --- Save + VM Copy (Ctrl+Shift+S) ---
     def save_and_vm(self):
         """Ctrl+Shift+S: Saves and copies to VM share"""
-        code = self.editor.toPlainText()
-        
-        # Lint-Check
-        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
+        code, findings = self._lint_editor()
         if findings:
-            self._mark_findings(findings)
             self.status.showMessage(f"⚠️ {summary(findings)} — copied to VM anyway", 5000)
-        else:
-            self.editor.clear_error_lines()
-        
+
         # Determine filename
         if self.current_file:
             filename = os.path.basename(self.current_file)
@@ -1278,15 +1260,11 @@ class Main(QMainWindow):
     # --- Lint Only (Ctrl+L) ---
     def lint_only(self):
         """Ctrl+L: Only linting, without AI"""
-        code = self.editor.toPlainText()
-        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
-
+        _, findings = self._lint_editor()
         if findings:
-            self._mark_findings(findings)
             self.status.showMessage(f"⚠️ Lint: {summary(findings)}", 5000)
             self._append_assistant_message("Lint", self._findings_html(findings), is_error=True)
         else:
-            self.editor.clear_error_lines()
             self.status.showMessage("✅ Lint: OK", 3000)
             self._append_assistant_message("Lint", "✅ No issues found")
 
@@ -1298,14 +1276,10 @@ class Main(QMainWindow):
         # cleared, so pressing Enter on "Write G71 ..." lost the text and
         # showed it as if it had been sent. It stays where it is, for AI
         # GENERATE.
-        code = self.editor.toPlainText()
-        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
-        
+        code, findings = self._lint_editor()
         if findings:
-            self._mark_findings(findings)
             self._append_assistant_message("Lint", self._findings_html(findings), is_error=True)
         else:
-            self.editor.clear_error_lines()
             self._append_assistant_message("Lint", "✅ No issues found")
 
         if self.cfg.data['ai'].get('offline', False):

@@ -18,6 +18,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from vibe_cnc import ai_client
+from vibe_cnc.diagnostics import Diagnostic
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROGRAM = "G00 X10. Z2.\nG01 Z-5. F0.2\nG00 X50.\nM30"
@@ -95,6 +96,44 @@ class OperatorPanelTests(PanelCase):
             win.editor.setPlainText("G70 P10")
             win.lint_only()
         self.assertIn("G70 missing Q", win.chat.toPlainText())
+
+    def test_all_lint_actions_mark_warnings_and_clear_obsolete_markers(self):
+        win = self.window()
+        warning = Diagnostic(2, "WARNING", "TEST", "warning")
+        note = Diagnostic(3, "INFO", "TEST", "note")
+        with mock.patch.dict(win.cfg.data["ai"], offline=True), \
+                mock.patch.object(win.camotics, "quick_sim", return_value=(True, "ok")) as sim, \
+                mock.patch.object(win.camotics, "save_and_copy_to_vm", return_value=(True, "ok")) as vm, \
+                mock.patch.object(self.module.QMessageBox, "question") as question, \
+                mock.patch.object(win.linter, "run_all") as lint:
+            for action in (win.quick_sim, win.save_and_vm, win.lint_only, win.action_analyze):
+                with self.subTest(action=action.__name__):
+                    lint.reset_mock()
+                    lint.return_value = [warning, note]
+                    action()
+                    lint.assert_called_once_with(PROGRAM, parsed=win.plotter.analysis)
+                    self.assertEqual(win.editor.error_lines, [2])
+                    lint.return_value = []
+                    action()
+                    self.assertEqual(win.editor.error_lines, [])
+            question.assert_not_called()
+            sim.assert_called_with(PROGRAM)
+            vm.assert_called_with(PROGRAM, "live_test.nc")
+
+    def test_declining_a_lint_error_cancels_only_quick_sim(self):
+        win = self.window()
+        dialog = self.module.QMessageBox
+        error = Diagnostic(1, "ERROR", "TEST", "error")
+        with mock.patch.object(win.linter, "run_all", return_value=[error]), \
+                mock.patch.object(dialog, "question", return_value=dialog.StandardButton.No) as ask, \
+                mock.patch.object(win.camotics, "quick_sim") as sim, \
+                mock.patch.object(win.camotics, "save_and_copy_to_vm", return_value=(True, "ok")) as vm:
+            win.quick_sim()
+            self.assertEqual(win.editor.error_lines, [1])
+            sim.assert_not_called()
+            win.save_and_vm()
+            vm.assert_called_once_with(PROGRAM, "live_test.nc")
+            ask.assert_called_once()
 
     def test_edited_tip_is_shared_by_the_plot_and_the_linter(self):
         win = self.window()
