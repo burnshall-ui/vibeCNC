@@ -8,7 +8,7 @@ from dataclasses import replace
 from typing import List
 
 from .arc_geometry import sample_arc
-from .fanuc_blocks import TOOL_WORD, BlockStop, block_stop, code_only, tool_station
+from .fanuc_blocks import Block, BlockStop, read_blocks, tool_station
 from .ir import Arc, Move, Stock, ToolChange, Toolpath
 from .tool_data import nose_direction_of, nose_offset
 
@@ -127,7 +127,7 @@ class GCodeParser:
         # block, the contour and the allowances from the second.
         self.cycle_depth = 0.0
         self.cycle_retract = 0.0
-        self._lines = []
+        self.blocks = ()
         self._blocks = {}
         self._block_lines = {}
         self._skip = set()
@@ -170,23 +170,24 @@ class GCodeParser:
         program end are left on the parser."""
         self.reset()
 
-        lines = [code_only(raw).strip() for raw in gcode.split('\n')]
+        lines = read_blocks(gcode)
         # The roughing cycle needs to reach the contour blocks by their N
         # number, and then keep the main loop from running them a second time:
         # between P and Q they describe a shape, they are not moves of their
         # own. Fanuc jumps straight past them once the cycle is done.
-        self._lines = lines
+        self.blocks = lines
         self._block_lines = self._index_block_lines(lines)
         self._blocks = {number: found[0] for number, found in self._block_lines.items()}
         self._skip = set()
         stock = self._read_stock(gcode)
 
-        for line_num, block in enumerate(lines, 1):
+        for block in lines:
+            line_num = block.line
             if line_num in self._skip:
                 continue
-            self._parse_line(block, line_num)
+            self._parse_line(block)
             self.modal[line_num] = self._modal()
-            stop = block_stop(block)
+            stop = block.stop
             if stop is None:
                 continue
             self.stops[line_num] = stop
@@ -195,6 +196,11 @@ class GCodeParser:
                 self.program_end = {'line': line_num, 'code': code, 'x': self.x, 'z': self.z}
                 self._warn_code_after_end(lines, line_num, code)
                 break
+
+        # splitlines() omits the editor's last empty row. The position
+        # display still needs the state there if execution reached it.
+        if self.program_end is None and (not gcode or gcode.endswith('\n')):
+            self.modal[len(lines) + 1] = self._modal()
 
         # Post-processing: intersect corners (Lookahead Corner Handling)
         self._intersect_compensated_corners()
@@ -206,7 +212,7 @@ class GCodeParser:
         return self.toolpath
 
     @staticmethod
-    def _word(line: str, letter: str):
+    def _stock_word(line: str, letter: str):
         """The value of one address word, or None when the block has none."""
         match = re.search(rf'{letter}([-+]?\d*\.?\d+)', line, re.IGNORECASE)
         return float(match.group(1)) if match else None
@@ -220,7 +226,7 @@ class GCodeParser:
         tape end '%' closes the file: nothing after it is read at all.
         """
         for line_num in range(end_line + 1, len(lines) + 1):
-            text = lines[line_num - 1]
+            text = lines[line_num - 1].code
             if text.startswith('%'):
                 return
             if text:
@@ -249,14 +255,15 @@ class GCodeParser:
         if warning not in self.warnings:
             self.warnings.append(warning)
 
-    def _parse_line(self, line: str, line_num: int):
+    def _parse_line(self, line: Block):
         """Parse one block with its comments and surrounding spaces removed."""
-        if not line or line.startswith('%'):
+        line_num = line.line
+        if not line.code or line.code.startswith('%'):
             return
 
         # Extract modal codes. Compared as integers so that G1 and G01 — both
         # legal — cannot drift apart.
-        g_codes = [int(g) for g in re.findall(r'G(\d+)', line, re.IGNORECASE)]
+        g_codes = line.g_codes
         for g in g_codes:
             if g == 0:
                 self.mode = 'G00'
@@ -301,7 +308,7 @@ class GCodeParser:
                 self.cycle_lines.add(line_num)
                 self.cycle = f'G{g:02d}'
                 if g in (70, 71, 72, 73):
-                    missing = [a for a in 'PQ' if self._word(line, a) is None]
+                    missing = [a for a in 'PQ' if line.text(a) is None]
                     # Only a block with neither address can set up G71-G73.
                     if missing and (g == 70 or len(missing) == 1):
                         self._warn(line_num, 'CYCLE_REFERENCE_MISSING',
@@ -320,9 +327,9 @@ class GCodeParser:
                     self._read_pattern_cycle(line, line_num)
 
         # Tool changes
-        t_match = TOOL_WORD.search(line)
-        if t_match:
-            self.tool = tool_station(t_match.group(1))
+        digits = line.text('T')
+        if digits and digits.isdigit():
+            self.tool = tool_station(digits)
             self._tool_changes.append(ToolChange(line_num, self.tool, (self.x, self.z)))
             # Load corner radius from cached tools
             tool_info = self.tool_items.get(self.tool, {})
@@ -330,19 +337,18 @@ class GCodeParser:
             self.nose_direction = nose_direction_of(tool_info)
 
         # Feed is meaningful on every block, cycle definitions included.
-        f_match = re.search(r'F([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-        if f_match:
-            self.f = float(f_match.group(1))
+        feed = line.value('F')
+        if feed is not None:
+            self.f = feed
 
-        s_match = re.search(r'S(\d+)', line, re.IGNORECASE)
-        if s_match:
+        speed = line.value('S')
+        if speed is not None:
             if 50 in g_codes:
-                # G50 S3000 caps the spindle for G96. It is not a speed command.
-                self.s_max = int(s_match.group(1))
+                self.s_max = int(speed)
             else:
-                self.s = int(s_match.group(1))
+                self.s = int(speed)
 
-        for m in (int(code) for code in re.findall(r'M(\d+)', line, re.IGNORECASE)):
+        for m in line.m_codes:
             if m in (3, 4, 5):
                 self.spindle = f'M{m:02d}'
 
@@ -352,43 +358,23 @@ class GCodeParser:
 
         # Extract coordinates. X/Z are absolute, U/W the matching incremental
         # words; U is a diameter increment just like X.
-        x_match = re.search(r'X([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-        z_match = re.search(r'Z([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-        u_match = re.search(r'U([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-        w_match = re.search(r'W([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-        i_match = re.search(r'I([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-        k_match = re.search(r'K([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-        r_match = re.search(r'R([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-
-        # Absolute wins over incremental when a block carries both, and the two
-        # axes are resolved independently so `G01 X30. W-5.` works.
-        if x_match:
-            new_x = float(x_match.group(1))
-        elif u_match:
-            new_x = self.x + float(u_match.group(1))
-        else:
-            new_x = self.x
-
-        if z_match:
-            new_z = float(z_match.group(1))
-        elif w_match:
-            new_z = self.z + float(w_match.group(1))
-        else:
-            new_z = self.z
-
-        self.i = float(i_match.group(1)) if i_match else 0.0
-        self.k = float(k_match.group(1)) if k_match else 0.0
+        x, z, u, w = (line.value(a) for a in 'XZUW')
+        i, k, radius = (line.value(a) for a in 'IKR')
+        new_x = x if x is not None else self.x + (u or 0.0)
+        new_z = z if z is not None else self.z + (w or 0.0)
+        self.i, self.k = i or 0.0, k or 0.0
+        has_center = i is not None or k is not None
 
         if self.mode in ('G90', 'G92', 'G94'):
             # The cycle returns to where it started, so it has to be handled
             # ahead of the gate below -- which asks whether the position
             # changed, and for a cycle it never does. A block with no axis
             # word at all (a bare F, say) does not repeat the cycle.
-            if any(m is not None for m in (x_match, u_match, z_match, w_match)):
+            if any(m is not None for m in (x, u, z, w)):
                 self._expand_box_cycle(self.mode, new_x, new_z,
-                                       x_match is not None or u_match is not None,
-                                       z_match is not None or w_match is not None,
-                                       r_match, line_num)
+                                       x is not None or u is not None,
+                                       z is not None or w is not None,
+                                       radius, line_num)
             return
 
         # A circular block with I/K but no X/Z is a full circle: start and end
@@ -396,8 +382,8 @@ class GCodeParser:
         # dropped the whole block -- no arc, and no collision check either.
         if (new_x == self.x and new_z == self.z
                 and self.mode in ('G02', 'G03')
-                and (i_match is not None or k_match is not None or r_match is not None)):
-            self._add_arc(new_x, new_z, i_match, k_match, r_match, line_num)
+                and (has_center or radius is not None)):
+            self._add_arc(new_x, new_z, has_center, radius, line_num)
             return
 
         # Record movement (if position changes)
@@ -410,7 +396,7 @@ class GCodeParser:
                 if self._compensating():
                     self._add_compensated_segment(segment_data)
             elif self.mode in ['G02', 'G03']:
-                self._add_arc(new_x, new_z, i_match, k_match, r_match, line_num)
+                self._add_arc(new_x, new_z, has_center, radius, line_num)
             elif self.mode == 'G32':
                 self._record_move('thread', (self.x, self.z), (new_x, new_z), line_num)
 
@@ -435,7 +421,7 @@ class GCodeParser:
             self.collisions.append(move)
         return segment
 
-    def _add_arc(self, new_x, new_z, i_match, k_match, r_match, line_num):
+    def _add_arc(self, new_x, new_z, has_center, radius, line_num):
         """Appends one G02/G03 arc, from I/K or from an R word."""
         # Everything below is radius space: X and I are diameter values.
         r1 = self.x / 2.0
@@ -444,14 +430,14 @@ class GCodeParser:
         z2 = new_z
         clockwise = (self.mode == 'G02')
 
-        if i_match is not None or k_match is not None:
+        if has_center:
             # I/K wins over R when a block carries both (Fanuc behaviour).
             cr = r1 + self.i
             cz = z1 + self.k
             radius = math.hypot(self.i, self.k)
-        elif r_match is not None:
+        elif radius is not None:
             centre = self._center_from_r(r1, z1, r2, z2,
-                                         float(r_match.group(1)), clockwise, line_num)
+                                         radius, clockwise, line_num)
             if centre is None:
                 return
             cr, cz, radius = centre
@@ -489,11 +475,11 @@ class GCodeParser:
             if not match:
                 continue
             words = match.group(1)
-            diameter = GCodeParser._word(words, 'D')
-            length = GCodeParser._word(words, 'L')
+            diameter = GCodeParser._stock_word(words, 'D')
+            length = GCodeParser._stock_word(words, 'L')
             if diameter is None or length is None or diameter <= 0 or length <= 0:
                 continue
-            front = GCodeParser._word(words, 'Z')
+            front = GCodeParser._stock_word(words, 'Z')
             return Stock(diameter, length, 0.0 if front is None else front)
         return None
 
@@ -509,10 +495,11 @@ class GCodeParser:
         control reads them.
         """
         blocks = {}
-        for line_num, line in enumerate(lines, 1):
-            match = re.match(r'\s*N(\d+)', line, re.IGNORECASE)
-            if match:
-                blocks.setdefault(int(match.group(1)), []).append(line_num)
+        for block in lines:
+            if block.words and block.code.upper().startswith('N'):
+                letter, digits = block.words[0]
+                if letter == 'N' and digits.isdigit():
+                    blocks.setdefault(int(digits), []).append(block.line)
         return blocks
 
     def _read_roughing_cycle(self, line, code, line_num):
@@ -524,21 +511,21 @@ class GCodeParser:
         allowance -- same letter, different meaning, told apart by whether P
         and Q are present.
         """
-        first_block = self._word(line, 'P')
-        last_block = self._word(line, 'Q')
+        first_block = line.value('P')
+        last_block = line.value('Q')
 
         if first_block is None and last_block is None:
-            depth = self._word(line, 'U' if code == 71 else 'W')
+            depth = line.value('U' if code == 71 else 'W')
             if depth is not None:
                 self.cycle_depth = abs(depth)
-            retract = self._word(line, 'R')
+            retract = line.value('R')
             if retract is not None:
                 self.cycle_retract = abs(retract)
             return
 
         self._expand_roughing_cycle(code, int(first_block), int(last_block),
-                                    self._word(line, 'U') or 0.0,
-                                    self._word(line, 'W') or 0.0,
+                                    line.value('U') or 0.0,
+                                    line.value('W') or 0.0,
                                     line_num)
 
     def _read_finishing_cycle(self, line, line_num):
@@ -553,8 +540,8 @@ class GCodeParser:
         G71 already stepped past; where nothing did, they are ordinary blocks
         and run as such, as they would on the control.
         """
-        first_block = self._word(line, 'P')
-        last_block = self._word(line, 'Q')
+        first_block = line.value('P')
+        last_block = line.value('Q')
 
         found = self._contour_points(int(first_block), int(last_block), line_num, 70)
         if found is None:
@@ -587,12 +574,12 @@ class GCodeParser:
 
     def _read_pattern_cycle(self, line, line_num):
         """The block with P and Q cuts; the other sets relief and passes."""
-        first_block = self._word(line, 'P')
-        last_block = self._word(line, 'Q')
+        first_block = line.value('P')
+        last_block = line.value('Q')
         if first_block is None and last_block is None:
-            relief_x = self._word(line, 'U')
-            relief_z = self._word(line, 'W')
-            passes = self._word(line, 'R')
+            relief_x = line.value('U')
+            relief_z = line.value('W')
+            passes = line.value('R')
             if relief_x is not None:
                 self.pattern_relief_x = relief_x
             if relief_z is not None:
@@ -602,8 +589,8 @@ class GCodeParser:
             return
 
         self._expand_pattern_cycle(int(first_block), int(last_block),
-                                   self._word(line, 'U') or 0.0,
-                                   self._word(line, 'W') or 0.0,
+                                   line.value('U') or 0.0,
+                                   line.value('W') or 0.0,
                                    line_num)
 
     def _expand_pattern_cycle(self, first_block, last_block,
@@ -725,8 +712,8 @@ class GCodeParser:
         PS0329 (second axis): B-64604EN-1/01, 4.2.1 and 4.2.2, for the 0i-F;
         not checked on the machine.
         """
-        first_line = self._lines[contour_lines.start - 1]
-        moves = [letter for letter in 'XUZW' if self._word(first_line, letter) is not None]
+        first_line = self.blocks[contour_lines.start - 1]
+        moves = [letter for letter in 'XUZW' if first_line.value(letter) is not None]
         if any(letter in moves for letter in ('ZW' if code == 71 else 'XU')):
             return                                  # type II
         level, travel = (0, 1) if code == 71 else (1, 0)
@@ -852,7 +839,7 @@ class GCodeParser:
         points = []
         for offset in range(start_line, end_line + 1):
             seen = len(reader._moves)
-            reader._parse_line(self._lines[offset - 1], offset)
+            reader._parse_line(self.blocks[offset - 1])
             for arc in reader._moves[seen:]:
                 if isinstance(arc, Arc):
                     points.extend(reader._sample_arc(arc)[1:])
@@ -873,10 +860,6 @@ class GCodeParser:
             return None
         return points, range(start_line, end_line + 1)
 
-    # G00 or G01 written in a block, and the compensation codes.
-    _RAPID_OR_LINEAR = re.compile(r'(?<![A-Z])G0*[01](?!\d)', re.IGNORECASE)
-    _COMPENSATION = re.compile(r'(?<![A-Z])G4[012](?!\d)', re.IGNORECASE)
-
     def _check_contour_blocks(self, code, first_block, last_block, start_line, end_line):
         """What the control refuses in the contour of G70 to G73.
 
@@ -889,20 +872,20 @@ class GCodeParser:
           switched on before the cycle and off after the contour;
         - the N numbers P and Q name occur once in the program.
         """
-        first = self._lines[start_line - 1]
-        if code in (71, 72, 73) and not self._RAPID_OR_LINEAR.search(first):
+        first = self.blocks[start_line - 1]
+        if code in (71, 72, 73) and not any(g in (0, 1) for g in first.g_codes):
             self._warn(start_line, 'CONTOUR_FIRST_BLOCK',
                        f'G{code}: the first contour block N{first_block} has no G00 or G01 of '
                        'its own — the control stops with alarm PS0065')
         if code in (71, 72):
             axis = 'X' if code == 71 else 'Z'
             incremental = 'U' if code == 71 else 'W'
-            if self._word(first, axis) is None and self._word(first, incremental) is None:
+            if first.value(axis) is None and first.value(incremental) is None:
                 self._warn(start_line, 'CONTOUR_START_AXIS',
                            f'G{code}: the first contour block N{first_block} does not move '
                            f'{axis} — the control stops with alarm PS0325')
         for offset in range(start_line, end_line + 1):
-            if self._COMPENSATION.search(self._lines[offset - 1]):
+            if any(g in (40, 41, 42) for g in self.blocks[offset - 1].g_codes):
                 self._warn(offset, 'CONTOUR_COMPENSATION',
                            f'G40, G41 or G42 between P{first_block} and Q{last_block} — the '
                            'control stops with alarm PS0325; switch compensation on before '
@@ -914,7 +897,7 @@ class GCodeParser:
                            f'N{number} is in line {found[0]} already, and a cycle names it '
                            'with P or Q: those numbers must occur once in the program')
 
-    def _expand_box_cycle(self, mode, target_x, target_z, has_x, has_z, r_match, line_num):
+    def _expand_box_cycle(self, mode, target_x, target_z, has_x, has_z, taper, line_num):
         """G90, G92 or G94: one pass, drawn as the four moves it really makes.
 
         A Fanuc lathe cuts *one* pass per block -- the passes are the
@@ -945,8 +928,8 @@ class GCodeParser:
             self.cycle_z = target_z
         elif self.cycle_z is not None:
             target_z = self.cycle_z
-        if r_match is not None:
-            self.cycle_taper = float(r_match.group(1))
+        if taper is not None:
+            self.cycle_taper = taper
 
         if mode == 'G94':
             # R is the taper along Z: how far the start of the facing pass
@@ -986,7 +969,7 @@ class GCodeParser:
     # straight in. Not checked on the machine.
 
     @staticmethod
-    def _mm(line: str, letter: str):
+    def _mm(line: Block, letter: str):
         """A G76 word in millimetres, or None when the block has none.
 
         With a decimal point the value is millimetres; without one it is in the
@@ -997,26 +980,23 @@ class GCodeParser:
         A real control rejects a point in P and Q with an alarm; it is drawn
         as the millimetres that were meant, and the lint engine reports it.
 
-        The point may come last, Fanuc style: Q3. is 3 mm. The pattern every
-        other word is read with drops a trailing point -- harmless for a value,
-        but here the point is what decides the unit, and Q3. became 0.003.
+        The point may come last, Fanuc style: Q3. is 3 mm.
         """
-        match = re.search(rf'{letter}([-+]?(?:\d+\.?\d*|\.\d+))', line, re.IGNORECASE)
-        if match is None:
+        text = line.text(letter)
+        if text is None:
             return None
-        text = match.group(1)
         return float(text) if '.' in text else float(text) / 1000.0
 
     def _read_threading_cycle(self, line, line_num):
         """The block with an end point cuts the thread; the other sets it up."""
-        if any(self._word(line, letter) is not None for letter in 'XUZW'):
+        if any(line.value(letter) is not None for letter in 'XUZW'):
             self._expand_multipass_thread(line, line_num)
         else:
             self._read_thread_parameters(line)
 
     def _read_thread_parameters(self, line):
         """G76 P(m)(r)(a) Q(dmin) R(d): what the passes of the next thread are made of."""
-        packed = self._word(line, 'P')
+        packed = line.value('P')
         if packed is not None:
             # Six digits with the leading zeros dropped on the way in, so
             # P011060 arrives as 11060: m finishing passes, r run-out in tenths
@@ -1065,8 +1045,8 @@ class GCodeParser:
         retract, return. The tool ends where it began, so the position stays.
         """
         start_x, start_z = self.x, self.z
-        x_word, u_word = self._word(line, 'X'), self._word(line, 'U')
-        z_word, w_word = self._word(line, 'Z'), self._word(line, 'W')
+        x_word, u_word = line.value('X'), line.value('U')
+        z_word, w_word = line.value('Z'), line.value('W')
         # X and Z are absolute, U and W are measured from where the cycle starts.
         end_x = x_word if x_word is not None else start_x + (u_word or 0.0)
         end_z = z_word if z_word is not None else start_z + (w_word or 0.0)
@@ -1074,7 +1054,7 @@ class GCodeParser:
         height = self._mm(line, 'P')       # thread height, a radius
         first = self._mm(line, 'Q')        # depth of the first pass, a radius
         taper = self._mm(line, 'R') or 0.0  # radius difference start to end
-        lead = self._word(line, 'F')
+        lead = line.value('F')
 
         if height is None or height <= 0.0:
             self._warn(line_num, 'CYCLE_NO_DEPTH',
@@ -1170,7 +1150,7 @@ class GCodeParser:
 
     def _read_peck_cycle(self, line, code, line_num):
         """The block with an end point cuts; the other sets the return."""
-        if any(self._word(line, letter) is not None for letter in 'XUZW'):
+        if any(line.value(letter) is not None for letter in 'XUZW'):
             self._expand_peck_cycle(line, code, line_num)
         else:
             retract = self._mm(line, 'R')
@@ -1182,8 +1162,8 @@ class GCodeParser:
         layout = self._PECK_CYCLES[code]
         name = f'G{code}'
         start = (self.x, self.z)
-        x_word, u_word = self._word(line, 'X'), self._word(line, 'U')
-        z_word, w_word = self._word(line, 'Z'), self._word(line, 'W')
+        x_word, u_word = line.value('X'), line.value('U')
+        z_word, w_word = line.value('Z'), line.value('W')
         # X and Z are absolute, U and W are measured from where the cycle
         # starts. Without a word for the step axis it is one plunge where the
         # tool stands.

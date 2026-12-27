@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 
-TOOL_WORD = re.compile(r'(?<![A-Z])T(\d+)', re.IGNORECASE)
+PROGRAM_END_CODES = frozenset({30, 2, 99})
 
 
 def tool_station(digits: str) -> int:
@@ -45,26 +45,55 @@ def code_only(line: str) -> str:
     return re.sub(r';.*', '', re.sub(r'\([^)]*(?:\)|$)', '', line))
 
 
-# What ends the program: M30, M02, and M99 at the end of a subprogram. Also
-# written M030 or run together as N100M30; not M300 or M20. The control never
-# runs a block after it.
-PROGRAM_END = re.compile(r'(?<![A-Z])M0*(30|2|99)(?!\d)', re.IGNORECASE)
-
-_PAUSE = re.compile(r'(?<![A-Z])M0*([01])(?!\d)', re.IGNORECASE)
-
-
 @dataclass(frozen=True)
 class BlockStop:
     kind: Literal["pause", "optional", "end"]
     code: str
 
 
-def block_stop(code: str) -> BlockStop | None:
-    """Read an executable block after comment removal. Program end takes priority."""
-    end = PROGRAM_END.search(code)
-    if end:
-        return BlockStop("end", f"M{int(end.group(1)):02d}")
-    pause = _PAUSE.search(code)
-    if pause:
-        return BlockStop("optional", "M01") if pause.group(1) == "1" else BlockStop("pause", "M00")
-    return None
+# Keep the digits as written. A point, even a trailing one, changes the
+# units of a depth. Only code numbers are compared as integers.
+_WORD = re.compile(r'(?<![A-Z])([A-Z])([-+]?(?:\d+\.?\d*|\.\d+))', re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Block:
+    line: int
+    raw: str
+    code: str
+    words: tuple[tuple[str, str], ...]
+    g_codes: tuple[int, ...]
+    m_codes: tuple[int, ...]
+
+    def text(self, letter: str) -> str | None:
+        return next((text for key, text in self.words if key == letter), None)
+
+    def value(self, letter: str) -> float | None:
+        text = self.text(letter)
+        return float(text) if text is not None else None
+
+    @property
+    def cycle(self) -> int | None:
+        return next((g for g in self.g_codes if 70 <= g <= 76), None)
+
+    @property
+    def stop(self) -> BlockStop | None:
+        # A program end takes priority over a pause in the same block.
+        for m in self.m_codes:
+            if m in PROGRAM_END_CODES:
+                return BlockStop("end", f"M{m:02d}")
+        for m in self.m_codes:
+            if m in (0, 1):
+                return BlockStop("optional" if m else "pause", f"M{m:02d}")
+        return None
+
+
+def read_blocks(source: str) -> tuple[Block, ...]:
+    blocks = []
+    for line, raw in enumerate(source.splitlines(), 1):
+        code = code_only(raw).strip()
+        words = tuple((key.upper(), text) for key, text in _WORD.findall(code))
+        gs = tuple(int(text) for key, text in words if key == "G" and text.isdigit())
+        ms = tuple(int(text) for key, text in words if key == "M" and text.isdigit())
+        blocks.append(Block(line, raw, code, words, gs, ms))
+    return tuple(blocks)

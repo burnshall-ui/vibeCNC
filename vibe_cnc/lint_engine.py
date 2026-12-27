@@ -1,8 +1,7 @@
-import re
 from typing import List, Optional
 
 from .diagnostics import ERROR, INFO, WARNING, Diagnostic, Severity
-from .fanuc_blocks import PROGRAM_END, TOOL_WORD, code_only, tool_station, word
+from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, tool_station, word
 from .ir import Arc, Move
 from .specs import load_specs
 
@@ -14,9 +13,7 @@ def is_snippet(code: str) -> bool:
     it: the program it goes into has them. Only the code words count; a
     comment that says M30 ends nothing.
     """
-    # PROGRAM_END is the parser's, so the two cannot disagree on where a
-    # program ends: M30, M02, and M99 for a subprogram.
-    return not any(PROGRAM_END.search(code_only(ln)) for ln in code.splitlines())
+    return all(PROGRAM_END_CODES.isdisjoint(b.m_codes) for b in read_blocks(code))
 
 
 class LintEngine:
@@ -79,7 +76,8 @@ class LintEngine:
         apply. The caller decides; an analysis of the editor is always of a
         program, so one that merely lost its M30 still has its header checked.
         """
-        lines = code.splitlines()
+        parser, failure = self._parse(code)
+        lines = parser.blocks if parser is not None else read_blocks(code)
         finds = []
         # 1) Header presence.
         #
@@ -109,10 +107,9 @@ class LintEngine:
         #
         # Code words only: a comment saying "(G50)" limits nothing. And only a
         # G50 with an S is the limit -- G50 X Z sets the coordinate system.
-        codes = [self._strip_comments(ln) for ln in lines]
-        first_g96 = next((i for i, c in enumerate(codes) if self._G96.search(c)), -1)
-        first_g50 = next((i for i, c in enumerate(codes)
-                          if self._G50.search(c) and self._S_WORD.search(c)), -1)
+        first_g96 = next((i for i, b in enumerate(lines) if 96 in b.g_codes), -1)
+        first_g50 = next((i for i, b in enumerate(lines)
+                          if 50 in b.g_codes and b.text("S") is not None), -1)
         if not snippet and first_g96 != -1 and (first_g50 == -1 or first_g50 > first_g96):
             finds.append(self._f(first_g96 + 1, ERROR, "G50_BEFORE_G96",
                                  "G50 S... must precede first G96.", token="G96",
@@ -130,9 +127,8 @@ class LintEngine:
         # than one M-code, so a perfectly normal "M62 M08" was reported.
         protected = [(m, word(f"M{m}")) for m in sorted(self.protected_m)]
         for i, ln in enumerate(lines):
-            code_ln = self._strip_comments(ln)
             for m, pat in protected:
-                if pat.search(ln) and not pat.search(code_ln):
+                if pat.search(ln.raw) and not pat.search(ln.code):
                     finds.append(self._f(i+1, ERROR, "PROTECTED_M_CODE",
                                          f"M{m} is commented out (invariant).", token=f"M{m}",
                                          hint=f"Leave M{m} in the code as it was; it is "
@@ -142,7 +138,7 @@ class LintEngine:
         #    not finished, and the rule about the end -- the retract -- has
         #    nothing to look at, so a program that merely lost its M30 came
         #    through clean.
-        if not snippet and is_snippet(code):
+        if not snippet and parser is not None and parser.program_end is None:
             finds.append(self._f(len(lines), ERROR, "PROGRAM_END",
                                  "No program end: M30 (or M02) is missing.",
                                  hint="End the program with M30, after the retract."))
@@ -152,16 +148,14 @@ class LintEngine:
         #    words a block carries are judged: a G71 is two blocks, and F is
         #    modal, so "no F here" says nothing.
         for i, ln in enumerate(lines):
-            finds.extend(self._card_findings(i + 1, ln))
-            code_ln = self._strip_comments(ln)
-            if self._G76.search(code_ln):
-                if not re.search(r'(?<![A-Z])[FRS][\d.]', code_ln, re.IGNORECASE):
+            finds.extend(self._card_findings(ln))
+            if 76 in ln.g_codes:
+                if not any(ln.text(a) for a in "FRS"):
                     finds.append(self._f(i+1, INFO, "G76_CHECK",
                                          "Threading: Check F/S/R parameters (heuristic).",
                                          related_code="G76"))
 
         # 5b) The spindle runs before the tool cuts.
-        parser, failure = self._parse(code)
         if parser is not None and not snippet:
             finds.extend(self._spindle_findings(parser))
 
@@ -194,16 +188,12 @@ class LintEngine:
             tool_map = {}
 
         for i, ln in enumerate(lines):
-            code_ln = self._strip_comments(ln)
             if parser is not None and i + 1 not in parser.modal:
                 continue
             # Tool change
-            m_t = TOOL_WORD.search(code_ln)
-            if m_t:
-                try:
-                    current_tool = tool_station(m_t.group(1))
-                except Exception:
-                    current_tool = None
+            digits = ln.text("T")
+            if digits and digits.isdigit():
+                current_tool = tool_station(digits)
                 if comp_active:
                     finds.append(self._f(i+1, WARNING, "TNR_TOOL_CHANGE",
                                          "Cancel G40 before tool change.",
@@ -211,10 +201,10 @@ class LintEngine:
 
             # G74, G75 and G76 take no compensation (B-64604EN-1/01, 4.2.5 to
             # 4.2.7). What the control then does is not said, so a WARNING.
-            no_comp = self._NO_COMP_CYCLE.search(code_ln)
-            if (no_comp and not self._G40.search(code_ln)
-                    and (comp_active or self._G41.search(code_ln) or self._G42.search(code_ln))):
-                cycle = f"G{no_comp.group(1)}"
+            enable = 41 in ln.g_codes or 42 in ln.g_codes
+            if (ln.cycle in (74, 75, 76) and 40 not in ln.g_codes
+                    and (comp_active or enable)):
+                cycle = f"G{ln.cycle}"
                 finds.append(self._f(i+1, WARNING, "NOSE_COMP_IN_CYCLE",
                                      f"{cycle} with tool nose radius compensation on: the "
                                      "manual says this cycle cannot apply it.",
@@ -222,7 +212,7 @@ class LintEngine:
                                      related_code=cycle))
 
             # Compensation on/off
-            if self._G41.search(code_ln) or self._G42.search(code_ln):
+            if enable:
                 comp_active = True
                 # Tool radius exists?
                 if current_tool is not None and tool_table_loaded:
@@ -241,7 +231,7 @@ class LintEngine:
                                              "— compensation assumes 0 (nose point = centre).",
                                              token=f"T{current_tool:02d}"))
                 pending_entry = True
-            if self._G40.search(code_ln):
+            if 40 in ln.g_codes:
                 comp_active = pending_entry = False
             if pending_entry and i + 1 in first_moves:
                 pending_entry = False
@@ -296,17 +286,13 @@ class LintEngine:
         """The first HEADER_LINES lines that carry code, comments removed."""
         code_lines = []
         for ln in lines:
-            stripped = self._strip_comments(ln).lstrip('%').strip()
+            stripped = ln.code.lstrip('%').strip()
             if not stripped:
                 continue
             code_lines.append(stripped)
             if len(code_lines) >= self.HEADER_LINES:
                 break
         return " ".join(code_lines)
-
-    @staticmethod
-    def _strip_comments(line: str) -> str:
-        return code_only(line).strip()
 
     @staticmethod
     def _has_word(haystack: str, token: str) -> bool:
@@ -319,12 +305,6 @@ class LintEngine:
             return float(tool.get("insert_radius_mm", 0.0) or 0.0)
         except (AttributeError, TypeError, ValueError):
             return 0.0
-
-    _G40, _G41, _G42 = word("G40"), word("G41"), word("G42")
-    _G50, _G76, _G96 = word("G50"), word("G76"), word("G96")
-    _NO_COMP_CYCLE = re.compile(r'(?<![A-Z])G(7[4-6])(?!\d)', re.IGNORECASE)
-    _G28_G30 = re.compile(r'(?<![A-Z])G0*(?:28|30)(?!\d)', re.IGNORECASE)
-    _S_WORD = re.compile(r'(?<![A-Z])S\d', re.IGNORECASE)
 
     def _spindle_findings(self, parser) -> List[Diagnostic]:
         """Report the first cut or cycle in each interval without a spindle start."""
@@ -343,13 +323,6 @@ class LintEngine:
                 reported = True
         return found
 
-    # A G70-G76 block, the cycle number captured; not G700. A digit may come
-    # before the G -- N10G75X26. is a legal block without spaces.
-    _CYCLE_BLOCK = re.compile(r'(?<![A-Z])G(7[0-6])(?!\d)', re.IGNORECASE)
-    # Every address word but G and N, the number as written: P1.5, Q3., Q.4.
-    _CYCLE_WORD = re.compile(r'(?<![A-Z])([A-FH-MO-Z])([-+]?(?:\d+\.?\d*|\.\d+))',
-                             re.IGNORECASE)
-
     def _groove_step_findings(self, lines, tools) -> List[Diagnostic]:
         """A grooving cycle that steps further than its blade is wide.
 
@@ -364,19 +337,16 @@ class LintEngine:
         found = []
         tool = None
         for i, ln in enumerate(lines):
-            code = self._strip_comments(ln)
-            called = TOOL_WORD.search(code)
-            if called:
-                tool = tool_station(called.group(1))
-            cycle = self._CYCLE_BLOCK.search(code)
-            if cycle is None or cycle.group(1) not in ("74", "75"):
+            digits = ln.text("T")
+            if digits and digits.isdigit():
+                tool = tool_station(digits)
+            if ln.cycle not in (74, 75):
                 continue
-            words = {m.group(1).upper(): m.group(2) for m in self._CYCLE_WORD.finditer(code)}
-            g = f"G{cycle.group(1)}"
+            g = f"G{ln.cycle}"
             letter, along, axis = ("Q", "ZW", "Z") if g == "G75" else ("P", "XU", "X, a radius,")
-            text = words.get(letter)
+            text = ln.text(letter)
             # A pointed step is the decimal point rule's.
-            if text is None or "." in text or not any(a in words for a in along):
+            if text is None or "." in text or not any(ln.text(a) for a in along):
                 continue
             width = blade_width(tools.get(tool))
             step = float(text) / 1000.0
@@ -392,7 +362,7 @@ class LintEngine:
                      "little less to overlap; if separate grooves are meant, leave it."))
         return found
 
-    def _card_findings(self, line_no: int, line: str) -> List[Diagnostic]:
+    def _card_findings(self, line) -> List[Diagnostic]:
         """The words of one G70-G76 block, against the card of its cycle.
 
         A word the card marks decimal_point = false and that has one is an
@@ -402,12 +372,11 @@ class LintEngine:
         below, which policies.md forbids. A pointed value is not also judged
         for its range: the point is the mistake.
         """
-        code = self._strip_comments(line)
-        cycle = self._CYCLE_BLOCK.search(code)
-        card = self.cards.get(f"G{cycle.group(1)}") if cycle else None
+        line_no = line.line
+        card = self.cards.get(f"G{line.cycle}") if line.cycle is not None else None
         if card is None:
             return []
-        words = [(m.group(1).upper(), m.group(2)) for m in self._CYCLE_WORD.finditer(code)]
+        words = line.words
         block = card.block_of({letter for letter, _text in words})
         found = []
         for letter, text in words:
@@ -579,8 +548,8 @@ class LintEngine:
             last_move = max((move.line for move in moves), default=0)
             if self._returned_home(lines, last_move, change.line - 1):
                 continue
-            called = TOOL_WORD.search(self._strip_comments(lines[change.line - 1]))
-            word = called.group(0).upper() if called else f"T{change.tool:02d}"
+            called = lines[change.line - 1].text("T")
+            word = f"T{called}" if called else f"T{change.tool:02d}"
             moving = any(move.line == change.line for move in toolpath.moves)
             also = (" The same block moves the tool, and the turret may index before that "
                     "move is done." if moving else "")
@@ -628,7 +597,7 @@ class LintEngine:
         The reference return moves the tool off to the machine's home; the
         parser does not follow it there, so it is read from the code.
         """
-        return any(self._G28_G30.search(self._strip_comments(lines[i]))
+        return any(any(g in (28, 30) for g in lines[i].g_codes)
                    for i in range(after, upto))
 
     def _parser_findings(self, parser, existing) -> List[Diagnostic]:

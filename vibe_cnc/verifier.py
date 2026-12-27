@@ -14,8 +14,7 @@ from typing import Iterable, List, Optional, Tuple
 
 from . import spec_context
 from .diagnostics import Diagnostic, blocking, is_lint_clean, weight
-from .fanuc_blocks import TOOL_WORD, code_only
-from .lint_engine import is_snippet
+from .fanuc_blocks import PROGRAM_END_CODES, read_blocks
 
 
 # The turns of a conversation as AIClient.chat takes them. Written out here
@@ -64,18 +63,6 @@ _SAME_FORMAT = ("Answer in the same format: the whole code again in one code blo
 # then everything up to the next line of three backticks.
 FENCE = re.compile(r"^[ \t]*```[^\n`]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
 
-# What the delete guard counts. The cycles of G-code system A: G70-G76, and
-# G90, G92 and G94 (turning, threading and facing in one block). A digit may
-# come before the G -- N10G71 is a legal block.
-_CYCLE = re.compile(r"(?<![A-Z])G(7[0-6]|9[024])(?!\d)")
-# G90, G92 and G94 are a cycle only on a block with a target. Without one
-# they are another G-code system's words a model brings along -- "G92 S2500"
-# for the speed limit, "G90" for absolute -- and replacing "G92 S2500" with
-# the G50 S2500 the linter asks for must not count as dropping a thread.
-_TARGET = re.compile(r"(?<![A-Z])[XZUW][-+]?[\d.]")
-_M_CODE = re.compile(r"(?<![A-Z])M0*(\d+)(?!\d)")
-
-
 def generation_request(text: str, reference: str = "") -> str:
     """The operator's request with the answer format the code is read out by,
     after the reference from the spec files when there is one."""
@@ -111,13 +98,15 @@ def _inventory(code: str) -> Tuple[Counter, dict, Counter]:
     """Cycle blocks by code, tools by number (with the word as written), and
     M-codes by number, of the code words only."""
     cycles, tools, m_codes = Counter(), {}, Counter()
-    for line in code.splitlines():
-        words = code_only(line).upper()
-        cycles.update(f"G{number}" for number in _CYCLE.findall(words)
-                      if number.startswith("7") or _TARGET.search(words))
-        for digits in TOOL_WORD.findall(words):
-            tools.setdefault(int(digits), f"T{digits}")
-        m_codes.update(int(number) for number in _M_CODE.findall(words))
+    for block in read_blocks(code):
+        # A bare G90 or G92 S2500 from another system is no box cycle.
+        target = any(block.text(a) for a in "XZUW")
+        cycles.update(f"G{g}" for g in block.g_codes
+                      if 70 <= g <= 76 or (g in (90, 92, 94) and target))
+        for letter, digits in block.words:
+            if letter == "T" and digits.isdigit():
+                tools.setdefault(int(digits), f"T{digits}")
+        m_codes.update(block.m_codes)
     return cycles, tools, m_codes
 
 
@@ -139,7 +128,7 @@ def dropped(draft: str, correction: str, snippet: bool, protected=()) -> Tuple[s
     for m in sorted({int(code) for code in protected}):
         if has_m[m] < had_m[m]:
             gone.append(f"M{m}")
-    if not snippet and not is_snippet(draft) and is_snippet(correction):
+    if not snippet and PROGRAM_END_CODES.intersection(had_m) and PROGRAM_END_CODES.isdisjoint(has_m):
         gone.append("the program end (M30)")
     return tuple(gone)
 

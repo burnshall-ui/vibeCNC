@@ -554,6 +554,20 @@ class LintEngineCycleDecimalPointTests(unittest.TestCase):
         return [f for f in rules(LintEngine(make_cfg()).run_all(code), "DECIMAL_POINT")
                 if "decimal point" in f.message]
 
+    def test_padding_and_spacing_do_not_change_the_path_or_the_card(self):
+        from vibe_cnc.gcode_parser import GCodeParser
+        original = "G00 X40\nG75 X26. P1.5 F0.05"
+        compact = "G00 X40\nN10G0075X26.P1.5F0.05"
+        self.assertEqual(GCodeParser().parse(original), GCodeParser().parse(compact))
+        self.assertEqual([f.token for f in self._findings(compact)], ["P1.5"])
+        self.assertEqual(self._findings(original), self._findings(compact))
+        self.assertEqual([f.token for f in self._findings("G075X26.P+003.F0.1")], ["P+003."])
+        self.assertFalse(self._findings("G0750X26.P1.5"))
+
+    def test_packed_digits_and_the_sign_survive_normalization(self):
+        found = LintEngine(make_cfg()).run_all("N1G076P000060Q100R0.1\nG071U-1.", snippet=True)
+        self.assertEqual([f.token for f in rules(found, "VALUE_RANGE")], ["P000060", "U-1."])
+
     def test_a_pointed_peck_depth_in_a_groove_is_reported(self):
         findings = self._findings("G00 X32. Z-10.\nG75 R0.5\nG75 X26. P1.5 F0.05")
 
@@ -670,6 +684,28 @@ class CardRuleTests(unittest.TestCase):
         self.assertEqual(self.found("G75 X26. P1.5 F0.05", "DECIMAL_POINT", engine), [])
         self.assertEqual(self.found("G75 X26. P0 F0.05", "VALUE_RANGE", engine), [])
         self.assertEqual(len(self.found("G75 X26. P1.5 F0.05", "DECIMAL_POINT")), 1)
+
+
+class BlockTests(unittest.TestCase):
+    def test_blocks_keep_source_and_number_spelling(self):
+        from vibe_cnc.fanuc_blocks import read_blocks
+        raw = "  N20g075X26.P+003.Q-.4 (M30)"
+        block = read_blocks("\n" + raw)[1]
+        self.assertEqual((block.line, block.raw, block.code), (2, raw, raw.split(" (")[0].strip()))
+        self.assertEqual((block.g_codes, block.text("G")), ((75,), "075"))
+        self.assertEqual((block.text("P"), block.text("Q")), ("+003.", "-.4"))
+        self.assertIsNone(block.stop)
+
+    def test_one_cleaning_per_source_line_including_reused_contours(self):
+        from tests.test_stock_model import WELLE
+        from vibe_cnc import fanuc_blocks
+        with patch.object(fanuc_blocks, "code_only", wraps=fanuc_blocks.code_only) as clean:
+            LintEngine(make_cfg()).run_all(WELLE)
+        self.assertEqual(clean.call_count, len(WELLE.splitlines()))
+
+    def test_an_end_in_a_skipped_contour_does_not_finish_the_program(self):
+        code = "G00 X40\nG71 U1\nG71 P10 Q20\nN10 G00 X30\nN20 G01 Z-5 M30"
+        self.assertTrue(rules(LintEngine(make_cfg()).run_all(code), "PROGRAM_END"))
 
 
 class ContourCommentTests(unittest.TestCase):

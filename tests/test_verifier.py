@@ -196,6 +196,10 @@ class DeleteGuardTests(unittest.TestCase):
         self.assertIs(outcome.best, outcome.draft)
         self.assertFalse(outcome.lint_clean)
 
+    def test_padded_cycles_count_in_both_directions(self):
+        self.assertEqual(dropped("N10G075X26.P1500", "G75 X26 P1500", True), ())
+        self.assertEqual(dropped("N10G075X26.P1500", "G01 X26", True), ("G75",))
+
     def test_one_block_of_a_two_block_cycle_counts(self):
         self.assertEqual(dropped(G76_RIGHT, "G00 X24. Z5.\nG76 X16.93 Z-30. P1534 Q400 F2.5", True),
                          ("1 of its 2 G76 blocks",))
