@@ -1,10 +1,26 @@
 # gcode_completer.py — Context-aware Autocomplete for G-Code
+import re
+
 from PyQt6.QtCore import Qt, QAbstractListModel, QModelIndex, QVariant, QObject, QEvent
 from PyQt6.QtWidgets import QCompleter
 from PyQt6.QtGui import QTextCursor
 
+from vibe_cnc.fanuc_blocks import code_only, word
 from vibe_cnc.fonts import mono_css
+from vibe_cnc.macro_data import CALL_TYPES
 from vibe_cnc.specs import load_specs
+
+
+def _before_cursor(cursor):
+    """The logical block up to the caret, including on wrapped lines."""
+    cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor)
+    return cursor.selectedText()
+
+
+def _prefix(text):
+    """Only the current address word, even in a compact block such as N10G0."""
+    match = re.search(r'[A-Za-z][+-]?[\d.]*$', text)
+    return match.group().upper() if match else ""
 
 
 def _dialect_tables():
@@ -89,7 +105,7 @@ class GCodeCompleter(QCompleter):
         # Completer settings
         self.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
-        self.setModelSorting(QCompleter.ModelSorting.CaseInsensitivelySortedModel)
+        self.setModelSorting(QCompleter.ModelSorting.UnsortedModel)
         self.setMaxVisibleItems(10)
         
         # Style for popup
@@ -121,9 +137,8 @@ class GCodeCompleter(QCompleter):
         suggestions = []
         descriptions = []
         
-        # Last word before cursor
-        words = text_before_cursor.split()
-        if not words:
+        last_word = _prefix(text_before_cursor)
+        if not last_word:
             # At the beginning: Show G-codes and N
             suggestions = ["N", "G00", "G01", "G71", "T", "M03", "M98"]
             descriptions = [
@@ -136,9 +151,7 @@ class GCodeCompleter(QCompleter):
                 self.MCODES["M98"]
             ]
             return suggestions, descriptions
-        
-        last_word = words[-1].upper()
-        
+
         # 1. G-Code Completion
         if last_word.startswith("G") and len(last_word) <= 3:
             for code, desc in self.GCODES.items():
@@ -154,16 +167,32 @@ class GCodeCompleter(QCompleter):
                     descriptions.append(desc)
         
         # 3. Tool Completion (T01, T02, ...)
-        elif last_word.startswith("T") and len(last_word) <= 5:
+        elif last_word.startswith("T") and len(last_word) <= 6:
             if self.tool_model:
                 for row in self.tool_model.rows:
                     tool_num = row[0]  # T-Number
                     tool_name = row[2]  # Name
-                    tool_code = f"T{tool_num:02d}01"
-                    if tool_code.startswith(last_word):
+                    tool_code = self.tool_model.get_tool_code(tool_num)
+                    if tool_code and tool_code.startswith(last_word):
                         suggestions.append(tool_code)
                         descriptions.append(f"Tool {tool_num}: {tool_name}")
         
+        # Match the call type before the generic P parameter suggestion.
+        elif last_word.startswith("P") and self.macro_model is not None:
+            code = code_only(text_before_cursor)
+            call = next((name for name in CALL_TYPES if word(name).search(code)), None)
+            if call:
+                for number, name, _ in self.macro_model.rows:
+                    macro = self.macro_model.get_macro(number)
+                    address = f"P{number}"
+                    if macro["call_type"].upper() == call and address.startswith(last_word):
+                        suggestions.append(address)
+                        descriptions.append(f"Macro {number}: {name}")
+                return suggestions, descriptions
+            if last_word == "P":
+                suggestions.append("P100")
+                descriptions.append(self.PARAMS["P"])
+
         # 4. Parameter Completion (X, Z, F, S, ...)
         elif len(last_word) == 1 and last_word in "XZUWIKRFSTPQN":
             param = last_word
@@ -175,25 +204,7 @@ class GCodeCompleter(QCompleter):
                 suggestions.append(param + "100")
                 descriptions.append(self.PARAMS[param])
         
-        # 5. Macro Completion (M98 P1234)
-        elif "M98" in text_before_cursor and last_word.startswith("P"):
-            if self.macro_model:
-                # Get all macro numbers
-                for row_idx in range(self.macro_model.rowCount()):
-                    macro_nr = self.macro_model.data(
-                        self.macro_model.index(row_idx, 0), 
-                        Qt.ItemDataRole.DisplayRole
-                    )
-                    macro_name = self.macro_model.data(
-                        self.macro_model.index(row_idx, 1), 
-                        Qt.ItemDataRole.DisplayRole
-                    )
-                    macro_code = f"P{macro_nr}"
-                    if macro_code.startswith(last_word):
-                        suggestions.append(macro_code)
-                        descriptions.append(f"Macro {macro_nr}: {macro_name}")
-        
-        # 6. Fallback: Show all G-codes if nothing found
+        # Fallback for an unknown word
         if not suggestions:
             # Show top most frequent G-codes and M-codes
             common = ["G00", "G01", "G71", "G54", "G40", "G50", "G96", "M03", "M05", "M19", "M30"]
@@ -211,13 +222,8 @@ class GCodeCompleter(QCompleter):
         """Update completer based on context"""
         suggestions, descriptions = self.get_context_suggestions(text_before_cursor)
         
-        # Extract prefix (last word)
-        words = text_before_cursor.split()
-        if words:
-            prefix = words[-1].upper()  # Uppercase for case-insensitive
-        else:
-            prefix = ""
-        
+        prefix = _prefix(text_before_cursor)
+
         # If only a single letter (G, M, T), then clear prefix
         # so that all suggestions are shown
         if len(prefix) == 1 and prefix in "GMT":
@@ -286,11 +292,7 @@ class CompleterEventFilter(QObject):
     def _trigger_completer(self):
         """Show autocomplete"""
         try:
-            cursor = self.editor.textCursor()
-            pos_in_block = cursor.positionInBlock()
-            cursor.select(QTextCursor.SelectionType.LineUnderCursor)
-            text_before = cursor.selectedText()[:pos_in_block]
-            
+            text_before = _before_cursor(self.editor.textCursor())
             if self.completer.update_for_context(text_before):
                 # Simple call without custom rect
                 self.completer.complete()
@@ -313,36 +315,16 @@ def install_completer(editor, tool_model=None, macro_model=None):
     # Mouse click is unstable - keyboard control only
     # Enter/Tab is handled by the event filter
     
-    print(f"[Autocomplete] Ready ({len(tool_model.rows) if tool_model else 0} tools loaded)")
-    print("[Autocomplete] Ctrl+Space to open | Arrow keys to navigate | Enter to accept")
-    
     return completer
 
 
 def insert_completion(editor, completer, completion):
-    """Insert selected suggestion"""
-    try:
-        cursor = editor.textCursor()
-        
-        # Get current text in the line
-        cursor.select(QTextCursor.SelectionType.LineUnderCursor)
-        line_text = cursor.selectedText()
-        
-        # Find how much we need to delete (last word)
-        words = line_text.split()
-        if words:
-            prefix = words[-1].upper()
-
-            # Delete prefix backwards from current cursor position
-            cursor = editor.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, len(prefix))
-            cursor.removeSelectedText()
-        
-        # Insert completion
-        cursor = editor.textCursor()
-        cursor.insertText(completion)
-        editor.setTextCursor(cursor)
-        
-    except Exception as e:
-        print(f"[Autocomplete] Error: {e}")
-
+    """Replace only the typed prefix. Keep adjacent words and earlier lines."""
+    cursor = editor.textCursor()
+    if not cursor.hasSelection():
+        prefix = _prefix(_before_cursor(editor.textCursor()))
+        if prefix:
+            cursor.movePosition(QTextCursor.MoveOperation.Left,
+                                QTextCursor.MoveMode.KeepAnchor, len(prefix))
+    cursor.insertText(completion)
+    editor.setTextCursor(cursor)

@@ -885,7 +885,8 @@ class OpenAIAnswerTests(OpenAICase):
 class OpenAIErrorTests(OpenAICase):
     def test_a_missing_key_says_which_variable_to_set(self):
         (ok, text), _post = self.ask(openai_failure(401, "Missing bearer authentication"),
-                                     api_key_env="OPENROUTER_API_KEY")
+                                     api_key_env="OPENROUTER_API_KEY",
+                                     env={"OPENROUTER_API_KEY": ""})
 
         self.assertFalse(ok)
         self.assertIn("OPENROUTER_API_KEY is not set", text)

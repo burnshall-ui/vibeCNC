@@ -3,10 +3,12 @@
 Needs PyQt6, so it runs in the dependency-installing CI job.
 """
 import unittest
+from unittest.mock import patch
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QPlainTextEdit
 
-from vibe_cnc.gcode_completer import GCodeCompleter
+from vibe_cnc.gcode_completer import GCodeCompleter, insert_completion
+from vibe_cnc.macro_model import MacroModel
 from vibe_cnc.specs import load_specs
 
 
@@ -17,6 +19,26 @@ class CompleterTests(unittest.TestCase):
 
     def suggest(self, text):
         return dict(zip(*GCodeCompleter().get_context_suggestions(text)))
+
+    def test_macro_address_matches_the_call_type(self):
+        records = [{"nr": 1000, "call_type": "M98"}, {"nr": 9001, "call_type": "G65"}]
+        with patch("vibe_cnc.macro_model.load_macros_json", return_value={"macro_table": records}):
+            completer = GCodeCompleter(macro_model=MacroModel())
+        for text, expected in (("M98 P", ["P1000"]), ("N20G65P9", ["P9001"]),
+                               ("(M98) G65 P", ["P9001"]), ("M98 P9", [])):
+            with self.subTest(text=text):
+                self.assertEqual(completer.get_context_suggestions(text)[0], expected)
+
+    def test_completion_preserves_surrounding_words_and_lines(self):
+        editor = QPlainTextEdit()
+        self.addCleanup(editor.deleteLater)
+        for before, after in (("N10G0", " X40. Z-123."), ("M03\n", " Z5."), ("G21 ", "")):
+            editor.setPlainText(before + after)
+            cursor = editor.textCursor()
+            cursor.setPosition(len(before))
+            editor.setTextCursor(cursor)
+            insert_completion(editor, None, "G01")
+            self.assertEqual(editor.toPlainText(), before.removesuffix("G0") + "G01" + after)
 
     def test_g9_offers_the_cycles_of_system_a(self):
         offered = self.suggest("G9")
