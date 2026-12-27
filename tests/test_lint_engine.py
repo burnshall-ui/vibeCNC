@@ -346,6 +346,18 @@ class LeadInTests(unittest.TestCase):
 class LintEngineParserWarningTests(unittest.TestCase):
     """VC-16: geometry the parser rejects has to reach the operator."""
 
+    def test_rejected_geometry_is_an_error_at_the_source_block(self):
+        engine = LintEngine(make_cfg())
+        for code, rule, line in (
+            ("G00 X20 Z0\nG02 X30 Z-5 I0 K-1", "ARC_INVALID_CENTER", 2),
+            ("G70 P10.5 Q20", "CYCLE_REFERENCE_INVALID", 1),
+            ("G00 X40 Z2\nG71 U0.0001\nG71 P10 Q20\nN10 G01 X20\nN20 Z-10",
+             "ROUGHING_LIMIT", 3),
+        ):
+            with self.subTest(rule=rule):
+                findings = rules(engine.run_all(code, snippet=True), rule)
+                self.assertEqual([(f.line, f.severity) for f in findings], [(line, "ERROR")])
+
     def test_impossible_r_geometry_is_reported(self):
         engine = LintEngine(make_cfg())
 

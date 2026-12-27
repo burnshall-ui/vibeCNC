@@ -13,6 +13,69 @@ def all_segments(paths):
             + paths["comp_cut"] + paths["comp_arc"] + paths["collisions"])
 
 
+class ParserGeometryGuardTests(unittest.TestCase):
+    def test_fractional_labels_never_select_a_neighbouring_contour(self):
+        for cycle in (70, 71, 72, 73):
+            for words in ("P10.5 Q20", "P10 Q20.01"):
+                with self.subTest(cycle=cycle, words=words):
+                    code = (f"G00 X40 Z2\nG{cycle} {words}\n"
+                            "N10 G01 X20\nN20 Z-10")
+                    analysis = GCodeParser().analyze(code)
+                    self.assertEqual([m.line for m in analysis.toolpath.moves], [1, 3, 4])
+                    self.assertFalse(analysis.toolpath.skipped)
+                    self.assertEqual(analysis.warnings[0]['code'], 'CYCLE_REFERENCE_INVALID')
+
+    def test_label_lookup_preserves_digits_beyond_float_precision(self):
+        code = ("G00 X40 Z2\nG70 P9007199254740993 Q20\n"
+                "N9007199254740993 G01 X20\nN20 Z-10")
+        analysis = GCodeParser().analyze(code)
+        self.assertFalse(analysis.warnings)
+        self.assertTrue(any(m.purpose == 'finish' for m in analysis.toolpath.moves))
+
+    def test_inconsistent_centres_do_not_create_impossible_arcs(self):
+        for words in ("I0 K0", "I0 K-1", "I2 K0 R5"):
+            with self.subTest(words=words):
+                analysis = GCodeParser().analyze(f"G00 X20 Z0\nG02 X30 Z-5 {words}")
+                self.assertEqual([m.line for m in analysis.toolpath.moves], [1])
+                self.assertEqual(analysis.warnings[0]['code'], 'ARC_INVALID_CENTER')
+
+    def test_broken_contour_cannot_cut_a_straight_replacement(self):
+        from vibe_cnc.stock_model import StockPlayback
+        tools = {1: {"nose_direction": 2}}
+        for centre in ("I0 K-1", "R1", ""):
+            with self.subTest(centre=centre):
+                code = ("(STOCK D40 L30)\nT0101\nG00 X42 Z2\nG71 U2 R1\n"
+                        "G71 P10 Q20\nN10 G01 X20\nZ-5\n"
+                        f"N20 G02 X30 Z-10 {centre}\nG70 P10 Q20")
+                a = GCodeParser(tools=tools).analyze(code)
+                self.assertEqual([w['line'] for w in a.warnings], [8])
+                self.assertEqual([m.line for m in a.toolpath.moves], [3])
+                self.assertEqual(StockPlayback(a.toolpath, tools).at().at(-7.), (0., 40.))
+
+    def test_roughing_layer_limit_is_inclusive(self):
+        from vibe_cnc.fanuc_cycles import ROUGHING_PASS_LIMIT, roughing_levels
+        contour = [(0., 0.)]
+        for step in (1., 0.1, 0.01):
+            start = (0., (ROUGHING_PASS_LIMIT + 1) * step)
+            layers = roughing_levels(contour, contour, start, 1, step)
+            self.assertEqual(len(layers), ROUGHING_PASS_LIMIT)
+            self.assertAlmostEqual(layers[-1], step)
+
+    def test_oversized_roughing_does_not_invent_a_final_cut(self):
+        for cycle, setup, contour in (
+            (71, "U0.000000000000000001", "N10 G01 X20\nN20 Z-10"),
+            (72, "W0.0001", "N10 G01 Z-10\nN20 X20"),
+        ):
+            with self.subTest(cycle=cycle):
+                code = (f"G00 X40 Z2\nG{cycle} {setup}\nG{cycle} P10 Q20\n"
+                        f"{contour}\nG00 X50")
+                a = GCodeParser().analyze(code)
+                self.assertEqual([m.line for m in a.toolpath.moves], [1, 6])
+                self.assertEqual(a.toolpath.moves[-1].start, (40., 2.))
+                self.assertEqual(a.toolpath.skipped, {4, 5})
+                self.assertEqual(a.warnings[0]['code'], 'ROUGHING_LIMIT')
+
+
 class GCodeParserCommentTests(unittest.TestCase):
     def test_semicolon_comment_lines_are_ignored(self):
         parser = GCodeParser()

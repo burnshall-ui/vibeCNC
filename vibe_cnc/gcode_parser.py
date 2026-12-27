@@ -2,18 +2,19 @@
 #
 # Kept separate from gcode_plotter so the parser can be imported — and tested —
 # without PyQt6 or matplotlib present.
-import re
 import math
 from typing import List
 
 from .arc_geometry import ARC_SAMPLE_STEPS, sample_arc
 from .collision import first_collision_span, hits_chuck
-from .compensation import ArcTooTight, intersect_corners, left_normal, offset_arc, offset_segment
-from .fanuc_blocks import Block, BlockStop, read_blocks, tool_station
-from .fanuc_cycles import (AXIS_SCALE, GROOVE_PECK_LIMIT, PATTERN_PASS_LIMIT, THREAD_PASS_LIMIT,
-                           box_corners, pattern_passes, peck_moves, roughing_levels, roughing_pass,
-                           thread_depths, thread_moves)
-from .ir import Arc, Move, ProgramAnalysis, Stock, ToolChange, Toolpath
+from .compensation import ArcTooTight, intersect_corners, offset_arc, offset_segment
+from .fanuc_arcs import programmed_arc
+from .fanuc_contours import ContourIndex, check_type_one_contour
+from .fanuc_blocks import Block, BlockStop, read_blocks, read_stock, tool_station
+from .fanuc_cycles import (AXIS_SCALE, GROOVE_PECK_LIMIT, PATTERN_PASS_LIMIT, ROUGHING_PASS_LIMIT,
+                           THREAD_PASS_LIMIT, box_corners, pattern_passes, peck_moves,
+                           roughing_levels, roughing_pass, thread_depths, thread_moves)
+from .ir import Arc, Move, ProgramAnalysis, ToolChange, Toolpath
 from .tool_data import insert_radius, nose_direction_of, nose_offset
 
 # G-codes whose X/Z/U/W/R words are dwell times, offsets or cycle parameters
@@ -31,32 +32,12 @@ NON_MOTION_CODES = frozenset({4, 10, 28, 30, 50, 65, 70, 71, 72, 73, 74, 75, 76}
 # not motion modes — leaving them modal made every following block invisible.
 CYCLE_CODES = frozenset({70, 71, 72, 73, 74, 75, 76})
 
-# The two roughing cycles this parser expands into real passes. G71 feeds in X
-# and cuts along Z, G72 the other way round.
-ROUGHING_CODES = frozenset({71, 72})
-
-# The finishing cycle: the contour the roughing cycles left material on, run
-# once exactly as programmed. It names the same blocks by P and Q.
-FINISHING_CODES = frozenset({70})
+CONTOUR_CODES = frozenset({70, 71, 72, 73})
 
 # The one-block cycles of G-code system A: turning (G90), threading (G92) and
 # facing (G94). Modal in group 01 like G00-G03: a following block with only
 # an X (or for G94 a Z) runs the cycle again, and G00-G03 cancel it.
 BOX_CYCLE_CODES = frozenset({90, 92, 94})
-
-# The multi-pass threading cycle. G92 cuts one pass per block and leaves the
-# depth schedule to the program; G76 takes the whole thread from two blocks and
-# works the passes out itself.
-THREADING_CODES = frozenset({76})
-
-# The pattern repeating cycle: the contour between P and Q, run again and
-# again, each pass closer to it. Made for forgings and castings, whose
-# material already follows the shape.
-PATTERN_CODES = frozenset({73})
-
-# The peck cycles. G75 pecks in X and steps along Z, a groove in the diameter;
-# G74 pecks along Z and steps in X, a groove in the face or a deep hole.
-GROOVING_CODES = frozenset({74, 75})
 
 
 class GCodeParser:
@@ -125,8 +106,7 @@ class GCodeParser:
         self.cycle_retract = 0.0
         self.source = None
         self.blocks = ()
-        self._blocks = {}
-        self._block_lines = {}
+        self._contours = ContourIndex(())
         self._skip = set()
         self.i = 0.0  # Arc parameter (X-offset center)
         self.k = 0.0  # Arc parameter (Z-offset center)
@@ -179,10 +159,8 @@ class GCodeParser:
         # between P and Q they describe a shape, they are not moves of their
         # own. Fanuc jumps straight past them once the cycle is done.
         self.blocks = lines
-        self._block_lines = self._index_block_lines(lines)
-        self._blocks = {number: found[0] for number, found in self._block_lines.items()}
-        self._skip = set()
-        stock = self._read_stock(gcode)
+        self._contours = ContourIndex(lines)
+        stock = read_stock(gcode)
 
         for block in lines:
             line_num = block.line
@@ -229,12 +207,6 @@ class GCodeParser:
             tools_available=self.tools_available,
         )
         return self.toolpath
-
-    @staticmethod
-    def _stock_word(line: str, letter: str):
-        """The value of one address word, or None when the block has none."""
-        match = re.search(rf'{letter}([-+]?\d*\.?\d+)', line, re.IGNORECASE)
-        return float(match.group(1)) if match else None
 
     def _warn_code_after_end(self, lines, end_line, code):
         """The first block after the program end, if there is one.
@@ -326,24 +298,12 @@ class GCodeParser:
                 # stays in force for the blocks that follow (Fanuc behaviour).
                 self.cycle_lines.add(line_num)
                 self.cycle = f'G{g:02d}'
-                if g in (70, 71, 72, 73):
-                    missing = [a for a in 'PQ' if line.text(a) is None]
-                    # Only a block with neither address can set up G71-G73.
-                    if missing and (g == 70 or len(missing) == 1):
-                        self._warn(line_num, 'CYCLE_REFERENCE_MISSING',
-                                   f"G{g} missing {' and '.join(missing)} — no cycle drawn. "
-                                   "The following path is uncertain without a contour range.")
-                        continue
-                if g in ROUGHING_CODES:
-                    self._read_roughing_cycle(line, g, line_num)
-                elif g in FINISHING_CODES:
-                    self._read_finishing_cycle(line, line_num)
-                elif g in THREADING_CODES:
+                if g in CONTOUR_CODES:
+                    self._read_contour_cycle(line, g)
+                elif g == 76:
                     self._read_threading_cycle(line, line_num)
-                elif g in GROOVING_CODES:
+                elif g in (74, 75):
                     self._read_peck_cycle(line, g, line_num)
-                elif g in PATTERN_CODES:
-                    self._read_pattern_cycle(line, line_num)
 
         # Tool changes
         digits = line.text('T')
@@ -440,31 +400,11 @@ class GCodeParser:
 
     def _add_arc(self, new_x, new_z, has_center, radius, line_num):
         """Appends one G02/G03 arc, from I/K or from an R word."""
-        # Everything below is radius space: X and I are diameter values.
-        r1 = self.x / 2.0
-        r2 = new_x / 2.0
-        z1 = self.z
-        z2 = new_z
-        clockwise = (self.mode == 'G02')
-
-        if has_center:
-            # I/K wins over R when a block carries both (Fanuc behaviour).
-            cr = r1 + self.i
-            cz = z1 + self.k
-            radius = math.hypot(self.i, self.k)
-        elif radius is not None:
-            centre = self._center_from_r(r1, z1, r2, z2,
-                                         radius, clockwise, line_num)
-            if centre is None:
-                return
-            cr, cz, radius = centre
-        else:
-            self._warn(line_num, 'ARC_NO_CENTER',
-                       'G02/G03 without I/K and without R — no arc can be drawn')
+        offsets = (self.i, self.k) if has_center else None
+        arc = programmed_arc(line_num, (self.x, self.z), (new_x, new_z),
+                             self.mode == 'G02', offsets, radius, self._warn)
+        if arc is None:
             return
-
-        # The centre as a diameter, like every X.
-        arc = Arc(line_num, (self.x, self.z), (new_x, new_z), (cr * 2.0, cz), radius, clockwise)
         self._moves.append(arc)
 
         hit = first_collision_span(self._sample_arc(arc), self.chuck_z, self.chuck_diameter)
@@ -474,97 +414,54 @@ class GCodeParser:
         if self._compensating():
             self._compensate(arc)
 
-    # --- Stock ------------------------------------------------------------
-
-    @staticmethod
-    def _read_stock(gcode: str):
-        """The blank, from a comment such as `(STOCK D40 L50 Z0.5)`.
-
-        NC code does not say what the blank looks like -- the control never
-        needed to know -- so this is stated rather than guessed: D is the
-        diameter, L the length, and Z the front face (default 0, the
-        programmed zero). Without a valid comment there is no stock, and the
-        plotter draws none, because a silhouette inferred from the toolpath
-        would look authoritative while being a guess.
-        """
-        for body in re.findall(r'\(([^)]*)\)', gcode):
-            match = re.match(r'\s*STOCK\b(.*)$', body, re.IGNORECASE)
-            if not match:
-                continue
-            words = match.group(1)
-            diameter = GCodeParser._stock_word(words, 'D')
-            length = GCodeParser._stock_word(words, 'L')
-            if diameter is None or length is None or diameter <= 0 or length <= 0:
-                continue
-            front = GCodeParser._stock_word(words, 'Z')
-            return Stock(diameter, length, 0.0 if front is None else front)
-        return None
-
     # --- Canned cycles ----------------------------------------------------
 
-    @staticmethod
-    def _index_block_lines(lines) -> dict:
-        """N number -> every line that carries it, for the P and Q words of a
-        cycle. The first is the block a cycle runs; more than one is a
-        mistake the manual forbids (B-64604EN-1/01, 4.2.8).
-
-        Read as integers so N100 and N0100 are the same block, the way the
-        control reads them.
-        """
-        blocks = {}
-        for block in lines:
-            if block.words and block.code.upper().startswith('N'):
-                letter, digits = block.words[0]
-                if letter == 'N' and digits.isdigit():
-                    blocks.setdefault(int(digits), []).append(block.line)
-        return blocks
-
-    def _read_roughing_cycle(self, line, code, line_num):
-        """G71/G72. The first block carries the parameters, the second cuts.
-
-        Fanuc splits the call in two: `G71 U1.5 R0.5` sets depth of cut and
-        retract, `G71 P.. Q.. U.. W..` names the contour and the allowances and
-        runs it. The U of the first block is a depth, the U of the second an
-        allowance -- same letter, different meaning, told apart by whether P
-        and Q are present.
-        """
-        first_block = line.value('P')
-        last_block = line.value('Q')
-
-        if first_block is None and last_block is None:
-            depth = line.value('U' if code == 71 else 'W')
-            if depth is not None:
-                self.cycle_depth = abs(depth)
-            retract = line.value('R')
-            if retract is not None:
-                self.cycle_retract = abs(retract)
+    def _read_contour_cycle(self, line: Block, code: int):
+        """Resolve P/Q once. Only a block with neither word can be a setup."""
+        line_num = line.line
+        missing = [a for a in 'PQ' if line.text(a) is None]
+        if len(missing) == 2 and code != 70:
+            if code == 73:
+                self._set_pattern_parameters(line)
+            else:
+                depth = line.value('U' if code == 71 else 'W')
+                if depth is not None:
+                    self.cycle_depth = abs(depth)
+                retract = line.value('R')
+                if retract is not None:
+                    self.cycle_retract = abs(retract)
+            return
+        if missing:
+            self._warn(line_num, 'CYCLE_REFERENCE_MISSING',
+                       f"G{code} missing {' and '.join(missing)} — no cycle drawn. "
+                       "The following path is uncertain without a contour range.")
             return
 
-        self._expand_roughing_cycle(code, int(first_block), int(last_block),
-                                    line.value('U') or 0.0,
-                                    line.value('W') or 0.0,
-                                    line_num)
-
-    def _read_finishing_cycle(self, line, line_num):
-        """G70 P.. Q..: runs the contour once, as programmed, and comes back.
-
-        The same blocks G71 or G72 roughed, now without the allowance: what the
-        roughing left standing is what this takes off. The tool goes to the
-        contour, follows it, and returns to where the cycle was called -- the
-        start point -- before the next block is read.
-
-        It skips no lines of its own. The contour blocks are normally the ones
-        G71 already stepped past; where nothing did, they are ordinary blocks
-        and run as such, as they would on the control.
-        """
-        first_block = line.value('P')
-        last_block = line.value('Q')
-
-        found = self._contour_points(int(first_block), int(last_block), line_num, 70)
-        if found is None:
+        rows = self._contours.resolve(code, line, self._warn)
+        if rows is None:
             return
-        contour, _contour_lines = found
+        contour = self._contour_points(rows, line_num)
+        if code in (71, 72) and self.cycle_depth <= 0.0:
+            self._warn(line_num, 'CYCLE_NO_DEPTH',
+                       f'G{code} without a depth of cut — no passes drawn')
+            return
+        if contour is None:
+            # The contour defines a shape for G71–G73. Executing it as
+            # ordinary blocks would still cut parts of a rejected cycle.
+            if code != 70:
+                self._skip.update(rows)
+            return
+        if code == 70:
+            self._finish_contour(contour, line_num)
+            return
+        allowances = (line.value('U') or 0.0, line.value('W') or 0.0)
+        if code == 73:
+            self._expand_pattern_cycle(contour, rows, *allowances, line_num)
+        else:
+            self._expand_roughing_cycle(code, contour, rows, *allowances, line_num)
 
+    def _finish_contour(self, contour, line_num):
+        """G70 returns to its start without skipping any rows of its own."""
         start = (self.x, self.z)
         self._follow_contour(contour, line_num, kind='finish')
         self._record_move('rapid', (self.x, self.z), start, line_num)
@@ -589,34 +486,20 @@ class GCodeParser:
     # di/(d-1) apart. The approach and the return are rapids, the return
     # straight back to the start point. Not checked on the machine.
 
-    def _read_pattern_cycle(self, line, line_num):
-        """The block with P and Q cuts; the other sets relief and passes."""
-        first_block = line.value('P')
-        last_block = line.value('Q')
-        if first_block is None and last_block is None:
-            relief_x = line.value('U')
-            relief_z = line.value('W')
-            passes = line.value('R')
-            if relief_x is not None:
-                self.pattern_relief_x = relief_x
-            if relief_z is not None:
-                self.pattern_relief_z = relief_z
-            if passes is not None:
-                self.pattern_passes = int(round(passes))
-            return
+    def _set_pattern_parameters(self, line):
+        relief_x = line.value('U')
+        relief_z = line.value('W')
+        passes = line.value('R')
+        if relief_x is not None:
+            self.pattern_relief_x = relief_x
+        if relief_z is not None:
+            self.pattern_relief_z = relief_z
+        if passes is not None:
+            self.pattern_passes = int(round(passes))
 
-        self._expand_pattern_cycle(int(first_block), int(last_block),
-                                   line.value('U') or 0.0,
-                                   line.value('W') or 0.0,
-                                   line_num)
-
-    def _expand_pattern_cycle(self, first_block, last_block,
+    def _expand_pattern_cycle(self, contour, contour_lines,
                               allowance_x, allowance_z, line_num):
         """Turns one G73 call into the passes it cuts."""
-        found = self._contour_points(first_block, last_block, line_num, 73)
-        if found is None:
-            return
-        contour, contour_lines = found
         passes = self.pattern_passes
         if passes is None or passes < 1:
             # Leaving the contour lines to the main loop draws the shape at
@@ -640,19 +523,11 @@ class GCodeParser:
         # Past the contour blocks, as after G71: they are the shape.
         self._skip.update(contour_lines)
 
-    def _expand_roughing_cycle(self, code, first_block, last_block,
+    def _expand_roughing_cycle(self, code, contour, contour_lines,
                                allowance_x, allowance_z, line_num):
         """Turns one G71/G72 call into the passes it actually cuts."""
-        found = self._contour_points(first_block, last_block, line_num, code)
-        if found is None:
-            return
-        contour, contour_lines = found
-        self._check_type_one_contour(code, contour, contour_lines, line_num)
-        if self.cycle_depth <= 0.0:
-            self._warn(line_num, 'CYCLE_NO_DEPTH',
-                       f'G{code} without a depth of cut — '
-                       'the contour is drawn, but no passes')
-            return
+        check_type_one_contour(code, contour, self.blocks[contour_lines.start - 1],
+                               (self.x, self.z), line_num, self._warn)
 
         # The allowance is what is left standing for the finishing cut. Fanuc
         # shifts the contour along the axes by it rather than normal to it, so
@@ -670,7 +545,14 @@ class GCodeParser:
         # the contour begins level with it.
         forward = 1.0 if rough[-1][travel] > rough[0][travel] else -1.0
 
-        for value in roughing_levels(contour, rough, start, level, self.cycle_depth):
+        layers = roughing_levels(contour, rough, start, level, self.cycle_depth)
+        if layers is None:
+            self._warn(line_num, 'ROUGHING_LIMIT',
+                       f'G{code} exceeds the simulator limit of {ROUGHING_PASS_LIMIT} '
+                       'roughing layers or cannot advance. No passes drawn. Check depth.')
+            self._skip.update(contour_lines)
+            return
+        for value in layers:
             entry, end, corner, back = roughing_pass(
                 value, level, travel, start, rough, forward, self.cycle_retract)
             self._record_move('rapid', (self.x, self.z), entry, line_num)
@@ -690,50 +572,6 @@ class GCodeParser:
         self.x, self.z = start
         self._skip.update(contour_lines)
 
-    def _check_type_one_contour(self, code, contour, contour_lines, line_num):
-        """G71/G72 type I cannot cut a pocket.
-
-        Type I is the usual form: the first contour block moves only the axis
-        the passes step along -- X for G71, Z for G72. Its passes cut from the
-        start side until the contour stops them, so the contour must only ever
-        move towards the start point's side along that axis, and only one way
-        along the other. A contour that turns back -- Ø40 first and then down
-        to Ø30 further in -- leaves its passes running straight through the
-        finished shape: drawn, they cut into the part. Type II, with both
-        axes in the first contour block, is meant for pockets and is not
-        judged here. The control stops with alarm PS0064 (first axis) or
-        PS0329 (second axis): B-64604EN-1/01, 4.2.1 and 4.2.2, for the 0i-F;
-        not checked on the machine.
-        """
-        first_line = self.blocks[contour_lines.start - 1]
-        moves = [letter for letter in 'XUZW' if first_line.value(letter) is not None]
-        if any(letter in moves for letter in ('ZW' if code == 71 else 'XU')):
-            return                                  # type II
-        level, travel = (0, 1) if code == 71 else (1, 0)
-        steps = list(zip(contour, contour[1:]))
-
-        def against(axis, allowed):
-            """The first step along axis that goes against `allowed` (+1 or -1)."""
-            return next(((a, b) for a, b in steps if (b[axis] - a[axis]) * allowed < -1e-6), None)
-
-        # Along the stepping axis: towards the side the cycle starts on.
-        side = (self.x, self.z)[level] - contour[0][level]
-        turn, axis = (against(level, 1 if side > 0 else -1), level) if abs(side) > 1e-6 else (None, level)
-        if turn is None:
-            # Along the cutting axis: one way only, the way the contour first goes.
-            first = next((b[travel] - a[travel] for a, b in steps
-                          if abs(b[travel] - a[travel]) > 1e-6), 0.0)
-            turn, axis = (against(travel, 1 if first > 0 else -1), travel) if first else (None, travel)
-        if turn is None:
-            return
-        a, b = turn
-        names = ('X', 'Z')
-        self._warn(line_num, 'CYCLE_CONTOUR_TURNS_BACK',
-                   f'G{code}: the contour turns back in {names[axis]} '
-                   f'({names[axis]}{a[axis]:g} → {names[axis]}{b[axis]:g}). Type I, with only '
-                   f'{names[level]} in the first contour block, cannot cut a pocket: the passes '
-                   'run through the finished shape')
-
     def _follow_contour(self, rough, line_num, kind='cut'):
         """Runs the contour once: how a roughing cycle ends, and all a G70 does."""
         self._record_move('rapid', (self.x, self.z), rough[0], line_num)
@@ -743,18 +581,8 @@ class GCodeParser:
             previous = current
         self.x, self.z = previous
 
-    def _contour_points(self, first_block, last_block, line_num, code):
-        """Contour between two N numbers plus its line range, arcs sampled.
-        code: the cycle that reads it, 70 to 73."""
-        start_line = self._blocks.get(first_block)
-        end_line = self._blocks.get(last_block)
-        if start_line is None or end_line is None or end_line < start_line:
-            self._warn(line_num, 'CYCLE_BLOCKS_MISSING',
-                       f'P{first_block}/Q{last_block} do not name a block range '
-                       'in this program — the cycle cannot be expanded')
-            return None
-        self._check_contour_blocks(code, first_block, last_block, start_line, end_line)
-
+    def _contour_points(self, rows, line_num):
+        """Read a resolved contour in isolation and sample its arcs."""
         # Walked with a parser of its own so the contour blocks cannot leave
         # anything behind in the real paths -- they are a shape, not moves.
         reader = GCodeParser(chuck_z=self.chuck_z,
@@ -768,7 +596,7 @@ class GCodeParser:
         # approach as contour laid a wall right across the stock, and every
         # pass stopped against it after a tenth of a millimetre.
         points = []
-        for offset in range(start_line, end_line + 1):
+        for offset in rows:
             seen = len(reader._moves)
             reader._parse_line(self.blocks[offset - 1])
             for arc in reader._moves[seen:]:
@@ -777,56 +605,19 @@ class GCodeParser:
             if not points or (reader.x, reader.z) != points[-1]:
                 points.append((reader.x, reader.z))
 
-        # What the reader could not make sense of is the operator's problem as
-        # much as anything outside a cycle. Its warnings used to stay with it,
-        # so an impossible R in the contour was drawn as a straight line with
-        # no word about it, and the linter, which reads only these warnings,
-        # had nothing to report. Its line numbers are the program's.
-        for w in reader.warnings:
-            self._warn(w['line'], w['code'], w['message'], depth_word=w.get('depth_word'))
+        # Invalid arcs still advance the reader to the programmed endpoint.
+        # Joining those endpoints would substitute a straight cut for the arc.
+        for warning in reader.warnings:
+            self._warn(warning['line'], warning['code'], warning['message'],
+                       depth_word=warning.get('depth_word'))
+        if any(w['code'].startswith('ARC_') for w in reader.warnings):
+            return None
 
         if len(points) < 2:
             self._warn(line_num, 'CYCLE_NO_CONTOUR',
                        'The blocks between P and Q describe no contour')
             return None
-        return points, range(start_line, end_line + 1)
-
-    def _check_contour_blocks(self, code, first_block, last_block, start_line, end_line):
-        """What the control refuses in the contour of G70 to G73.
-
-        From B-64604EN-1/01, 4.2.1 to 4.2.4 and 4.2.8, for the 0i-F; not
-        checked on the machine:
-        - the first contour block of G71, G72 and G73 carries G00 or G01
-          itself, a modal one from before does not count (PS0065);
-        - it moves X for G71 and Z for G72 (PS0325);
-        - no G40, G41 or G42 between P and Q (PS0325): compensation is
-          switched on before the cycle and off after the contour;
-        - the N numbers P and Q name occur once in the program.
-        """
-        first = self.blocks[start_line - 1]
-        if code in (71, 72, 73) and not any(g in (0, 1) for g in first.g_codes):
-            self._warn(start_line, 'CONTOUR_FIRST_BLOCK',
-                       f'G{code}: the first contour block N{first_block} has no G00 or G01 of '
-                       'its own — the control stops with alarm PS0065')
-        if code in (71, 72):
-            axis = 'X' if code == 71 else 'Z'
-            incremental = 'U' if code == 71 else 'W'
-            if first.value(axis) is None and first.value(incremental) is None:
-                self._warn(start_line, 'CONTOUR_START_AXIS',
-                           f'G{code}: the first contour block N{first_block} does not move '
-                           f'{axis} — the control stops with alarm PS0325')
-        for offset in range(start_line, end_line + 1):
-            if any(g in (40, 41, 42) for g in self.blocks[offset - 1].g_codes):
-                self._warn(offset, 'CONTOUR_COMPENSATION',
-                           f'G40, G41 or G42 between P{first_block} and Q{last_block} — the '
-                           'control stops with alarm PS0325; switch compensation on before '
-                           'the cycle and off after the contour')
-        for number in dict.fromkeys((first_block, last_block)):
-            found = self._block_lines.get(number, [])
-            for again in found[1:]:
-                self._warn(again, 'BLOCK_NUMBER_TWICE',
-                           f'N{number} is in line {found[0]} already, and a cycle names it '
-                           'with P or Q: those numbers must occur once in the program')
+        return points
 
     def _expand_box_cycle(self, mode, target_x, target_z, has_x, has_z, taper, line_num):
         """G90, G92 or G94: one pass, drawn as the four moves it really makes.
@@ -1107,49 +898,6 @@ class GCodeParser:
             return
         if path is not None:
             self._compensated.append(path)
-
-    def _center_from_r(self, r1, z1, r2, z2, r_word, clockwise, line_num):
-        """Arc centre from an R word, in radius space.
-
-        Fanuc convention: a positive R selects the arc of 180 degrees or less,
-        a negative R the one greater than 180. Returns (cr, cz, radius), or
-        None when no circle of that radius passes through both endpoints — in
-        which case a warning has been recorded rather than a silent null arc.
-        """
-        radius = abs(r_word)
-        dr = r2 - r1
-        dz = z2 - z1
-        chord = math.hypot(dr, dz)
-        if chord < 1e-9:
-            self._warn(line_num, 'ARC_R_ZERO_CHORD',
-                       'R arc needs two distinct endpoints; a full circle needs I/K')
-            return None
-
-        half_chord = chord / 2.0
-        if radius < half_chord - 1e-9:
-            self._warn(line_num, 'ARC_R_TOO_SMALL',
-                       f'R{r_word:g} is below half the chord ({half_chord:.4f} mm) — '
-                       'no arc of that radius reaches both endpoints')
-            return None
-
-        # Distance from chord midpoint to centre.
-        height = math.sqrt(max(radius * radius - half_chord * half_chord, 0.0))
-        # Which of the two candidate centres. The centre of curvature lies to
-        # the left of the direction of travel for a counter-clockwise arc and
-        # to the right for a clockwise one; a negative R picks the other one,
-        # which is the same circle traversed the long way round.
-        #
-        # Left is the left of the picture the control draws -- see
-        # left_normal. Taking the normal in the (X, Z) plane instead mirrors
-        # it, and mirroring puts every R arc on the wrong side of its chord:
-        # a hemisphere on the face came out as a hollow, and the I/K form of
-        # the same arc disagreed with the R form.
-        nr, nz = left_normal(dr, dz, chord)
-        side = (-1.0 if clockwise else 1.0) * (-1.0 if r_word < 0 else 1.0)
-
-        cr = (r1 + r2) / 2.0 + side * height * nr
-        cz = (z1 + z2) / 2.0 + side * height * nz
-        return cr, cz, radius
 
     def _hits_chuck(self, x1, z1, x2, z2) -> bool:
         return hits_chuck(x1, z1, x2, z2, self.chuck_z, self.chuck_diameter)

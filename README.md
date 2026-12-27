@@ -178,6 +178,11 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
   the toolpath into machine coordinates.
 - G76 uses straight infeed. G74/G75 bottom relief is omitted. G73 spaces
   passes evenly.
+- The simulator skips G71/G72 calls requiring more than 1,000 roughing
+  layers before the final contour. It also rejects I/K arcs with zero
+  radius or inconsistent endpoint radii and skips cycles using those arcs.
+  Run local lint to see errors. These paths are incomplete, so their
+  remaining stock and collision results are incomplete too.
 - The chuck check uses the configured chuck boundary. It does not check
   rapid moves against remaining stock or model turret swing clearance.
 - The material model estimates insert clearance from the tool codes and

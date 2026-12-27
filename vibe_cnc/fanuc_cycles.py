@@ -28,8 +28,13 @@ def pattern_passes(contour, passes, relief_x, relief_z, allowance_x, allowance_z
         yield [(x + shift_x, z + shift_z) for (x, z) in contour]
 
 
+# Bound the work before recording any moves, including when a tiny depth
+# rounds away at the starting coordinate.
+ROUGHING_PASS_LIMIT = 1000
+
+
 def roughing_levels(contour, rough, start, level, depth):
-    """G71/G72 layers before the final pass along the shifted contour."""
+    """G71/G72 layers before the final pass, or None if expansion is unsafe."""
     # Which way the passes march, and which way they cut, is read off the
     # contour rather than off the sign of the allowance: turning outside
     # goes down in diameter, boring goes up, and the contour says which.
@@ -46,10 +51,19 @@ def roughing_levels(contour, rough, start, level, depth):
     step = depth * (2.0 if level == 0 else 1.0)
     step = abs(step) if far > start[level] else -abs(step)
 
-    position = start[level] + step
-    while (position - far) * (1.0 if step > 0 else -1.0) < 0.0:
-        yield position
-        position += step
+    # Compute each position from the start. Repeated decimal additions can
+    # leave a phantom layer at the final contour and trip the pass limit.
+    layers = []
+    distance = abs(far - start[level])
+    for n in range(1, ROUGHING_PASS_LIMIT + 2):
+        advance = n * step
+        if abs(advance) >= distance or math.isclose(abs(advance), distance, rel_tol=1e-14):
+            return layers
+        position = start[level] + advance
+        if position == (layers[-1] if layers else start[level]):
+            return None
+        layers.append(position)
+    return None
 
 
 def roughing_pass(value, level, travel, start, rough, forward, retract):

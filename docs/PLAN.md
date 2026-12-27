@@ -100,11 +100,18 @@ shipped folder is [fanuc_0i_tf](../specs/fanuc_0i_tf/).
 text and written words together. The parser and lint checks agree on
 comments and padded codes such as `G075`. The original spelling still
 matters for decimal points and commented-out signals.
+[fanuc_arcs.py](../vibe_cnc/fanuc_arcs.py) resolves signed R and I/K words
+into absolute arcs. [fanuc_contours.py](../vibe_cnc/fanuc_contours.py)
+indexes N labels and checks G70–G73 references and contour direction.
 [fanuc_cycles.py](../vibe_cnc/fanuc_cycles.py) calculates cycle passes.
-The parser owns modal state, contour lookup and which rows are skipped.
+The parser owns modal state and decides which rows are skipped.
 A missing P or Q in a cycle call yields `CYCLE_REFERENCE_MISSING`.
 Unknown labels yield `CYCLE_BLOCKS_MISSING`. Without a known contour range,
 later rows can remain visible and the resulting path is uncertain.
+Fractional labels produce `CYCLE_REFERENCE_INVALID`. A rejected arc
+invalidates the contour for cycle expansion so the simulator never uses
+its chord as a replacement cut. Oversized G71/G72 calls raise
+`ROUGHING_LIMIT` before recording any passes.
 
 ### C. Cards in prompts
 

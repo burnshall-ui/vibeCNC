@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from .ir import Stock
+
 
 PROGRAM_END_CODES = frozenset({30, 2, 99})
 
@@ -108,3 +110,33 @@ def read_blocks(source: str) -> tuple[Block, ...]:
         ms = tuple(int(text) for key, text in words if key == "M" and text.isdigit())
         blocks.append(Block(line, raw, code, words, gs, ms))
     return tuple(blocks)
+
+
+def _stock_word(line: str, letter: str):
+    """The value of one address word, or None when the block has none."""
+    match = re.search(rf'{letter}([-+]?\d*\.?\d+)', line, re.IGNORECASE)
+    return float(match.group(1)) if match else None
+
+
+def read_stock(gcode: str) -> Stock | None:
+    """The blank, from a comment such as `(STOCK D40 L50 Z0.5)`.
+
+    NC code does not say what the blank looks like -- the control never
+    needed to know -- so this is stated rather than guessed: D is the
+    diameter, L the length, and Z the front face (default 0, the
+    programmed zero). Without a valid comment there is no stock, and the
+    plotter draws none, because a silhouette inferred from the toolpath
+    would look authoritative while being a guess.
+    """
+    for body in re.findall(r'\(([^)]*)\)', gcode):
+        match = re.match(r'\s*STOCK\b(.*)$', body, re.IGNORECASE)
+        if not match:
+            continue
+        words = match.group(1)
+        diameter = _stock_word(words, 'D')
+        length = _stock_word(words, 'L')
+        if diameter is None or length is None or diameter <= 0 or length <= 0:
+            continue
+        front = _stock_word(words, 'Z')
+        return Stock(diameter, length, 0.0 if front is None else front)
+    return None
