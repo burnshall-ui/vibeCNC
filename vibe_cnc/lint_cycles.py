@@ -6,7 +6,7 @@ from .diagnostics import ERROR, WARNING, Diagnostic
 from .tool_data import blade_width
 
 
-def groove_step_findings(parser) -> List[Diagnostic]:
+def groove_step_findings(analysis) -> List[Diagnostic]:
     """A grooving cycle that steps further than its blade is wide.
 
     G75 plunges, steps Q along Z and plunges again; G74 does the same into
@@ -17,10 +17,10 @@ def groove_step_findings(parser) -> List[Diagnostic]:
     set apart at that pitch on purpose are a use of the cycle too.
     """
     found = []
-    for ln in parser.blocks:
-        if ln.line not in parser.modal:
+    for ln in analysis.blocks:
+        if ln.line not in analysis.modal:
             continue
-        tool = parser.modal[ln.line]["tool"]
+        tool = analysis.modal[ln.line]["tool"]
         if ln.cycle not in (74, 75):
             continue
         g = f"G{ln.cycle}"
@@ -29,7 +29,7 @@ def groove_step_findings(parser) -> List[Diagnostic]:
         # A pointed step is the decimal point rule's.
         if text is None or "." in text or not any(ln.text(a) for a in along):
             continue
-        width = blade_width(parser.tool_items.get(tool))
+        width = blade_width(analysis.tool_items.get(tool))
         step = float(text) / 1000.0
         if width is None or step <= width + 1e-9:
             continue

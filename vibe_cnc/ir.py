@@ -21,7 +21,7 @@
 #   wrong number would be worse than none. They come with whatever first
 #   needs them, a cycle time, and the tests that settle those rules.
 from dataclasses import dataclass, field
-from typing import FrozenSet, Literal, Optional, Tuple, Union
+from typing import Any, FrozenSet, Literal, Mapping, Optional, Tuple, Union
 
 Point = Tuple[float, float]             # (x diameter, z)
 
@@ -82,4 +82,28 @@ class Toolpath:
     # Lines that describe a roughing cycle's contour instead of moving the
     # tool: the cycle has cut them already, the control steps past them.
     skipped: FrozenSet[int] = field(default_factory=frozenset)
+
+
+@dataclass(frozen=True)
+class ProgramAnalysis:
+    """One completed parse of a program: dialect-free geometry plus execution state.
+
+    Downstream readers (plotter, playback, linter) take this snapshot rather
+    than reaching into a parser instance. Dialect-specific fields (blocks,
+    modal, stops) travel alongside Toolpath so ir.py stays independent of any
+    one control.
+    """
+    source: Optional[str] = None
+    toolpath: Toolpath = field(default_factory=Toolpath)
+    blocks: Tuple[Any, ...] = ()
+    modal: Mapping[int, dict] = field(default_factory=dict)
+    stops: Mapping[int, Any] = field(default_factory=dict)
+    warnings: Tuple[dict, ...] = ()
+    collisions: Tuple[Any, ...] = ()
+    program_end: Optional[dict] = None
+    cycle_lines: FrozenSet[int] = field(default_factory=frozenset)
+    chuck_z: float = -5.0
+    chuck_diameter: Optional[float] = None
+    tool_items: Mapping[int, dict] = field(default_factory=dict)
+    tools_available: bool = True
 

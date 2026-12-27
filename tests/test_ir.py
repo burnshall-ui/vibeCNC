@@ -12,7 +12,7 @@ import unittest
 
 from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
-from vibe_cnc.ir import Arc, Move, Stock, ToolChange, Toolpath
+from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Stock, ToolChange, Toolpath
 from vibe_cnc.playback import PlaybackIndex
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "reference.nc")
@@ -49,6 +49,29 @@ def parse(code, chuck_z=-45.0):
     parser = GCodeParser(chuck_z=chuck_z)
     parser.tool_items = {1: {"insert_radius_mm": 0.8}}
     return parser, paths_of(parser, code)
+
+
+class ProgramAnalysisTests(unittest.TestCase):
+    def test_analyze_captures_an_independent_snapshot_of_the_parse(self):
+        parser = GCodeParser(chuck_z=-45.0, chuck_diameter=80.0,
+                             tools={1: {"insert_radius_mm": 0.8}})
+        analysis = parser.analyze(PROGRAM)
+
+        self.assertIsInstance(analysis, ProgramAnalysis)
+        self.assertIs(parser.analysis, analysis)
+        self.assertEqual(analysis.source, PROGRAM)
+        self.assertIs(analysis.toolpath, parser.toolpath)
+        self.assertEqual(analysis.chuck_z, -45.0)
+        self.assertEqual(analysis.chuck_diameter, 80.0)
+        self.assertEqual(analysis.program_end["code"], "M30")
+        self.assertTrue(analysis.collisions)
+        self.assertIn(len(PROGRAM.splitlines()), analysis.stops)
+
+        # Mutating or reusing the parser later does not alter the captured snapshot.
+        parser.parse("G00 X10. Z10.")
+        self.assertEqual(analysis.source, PROGRAM)
+        self.assertEqual(analysis.program_end["code"], "M30")
+        self.assertIsNot(parser.analysis, analysis)
 
 
 class PlaybackIndexTests(unittest.TestCase):

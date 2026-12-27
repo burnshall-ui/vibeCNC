@@ -9,6 +9,10 @@
 # An arc is an ir.Arc: X a diameter, the centre absolute.
 import math
 
+# Default chord count when sampling arcs for collision, contour, and clearance
+# checks. Kept here so the parser and linter share the same approximation.
+ARC_SAMPLE_STEPS = 24
+
 
 def _arc(arc) -> tuple:
     """(start, end, centre, radius, clockwise) of an ir.Arc."""
@@ -70,7 +74,7 @@ def arc_sweep(arc) -> float:
     return eta2 - theta1
 
 
-def sample_arc(arc, steps: int) -> list:
+def sample_arc(arc, steps: int = ARC_SAMPLE_STEPS) -> list:
     """The arc as steps + 1 points (X, Z), both ends included, in travel order.
 
     X is a diameter, as everywhere in the toolpath. arc_thetas hands back

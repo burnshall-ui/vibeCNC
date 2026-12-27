@@ -21,7 +21,7 @@ import matplotlib.patches as patches
 # Re-exported here because this module has always been its import site.
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.arc_geometry import arc_thetas, sample_arc
-from vibe_cnc.ir import Arc, Move, Toolpath
+from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
 from vibe_cnc.stock_model import StockPlayback, body_for, tool_at
 from vibe_cnc.tool_shape import blade_outline, drill_outline, turning_outline, turning_tool
@@ -131,8 +131,8 @@ class GCodePlotterWidget(QWidget):
     """2D visualization for turned parts with Matplotlib"""
 
     line_clicked = pyqtSignal(int)  # Signal: Line was clicked
-    # A program was parsed and drawn: its moves are in toolpath and its modal
-    # state in parser.modal, for the position display and the timeline.
+    # A program was parsed and drawn: its moves are in toolpath and its full
+    # snapshot (modal state, stops, tool snapshot) in analysis.
     parsed = pyqtSignal()
     # Where the playback has the tool: x (diameter), z, how many moves have
     # been made, how far the next one has come (0 to 1) while it glides, and
@@ -140,10 +140,20 @@ class GCodePlotterWidget(QWidget):
     motion = pyqtSignal(float, float, int, float, str)
 
     def __init__(self, colors: dict, chuck_z: float = -5.0,
-                 chuck_diameter: float = None, parent=None, *, tools=None):
+                 chuck_diameter: float = None, parent=None, *,
+                 tools=None, tools_available: bool | None = None):
         super().__init__(parent)
         self.colors = colors
         self.parser = GCodeParser(chuck_z=chuck_z, chuck_diameter=chuck_diameter, tools=tools)
+        if tools_available is not None:
+            self.parser.tools_available = tools_available
+        self.analysis = ProgramAnalysis(
+            source=None,
+            chuck_z=self.parser.chuck_z,
+            chuck_diameter=self.parser.chuck_diameter,
+            tool_items=dict(self.parser.tool_items),
+            tools_available=self.parser.tools_available,
+        )
         self.current_line = None
         # What the parser made of the program (ir.Toolpath), None until a
         # program is parsed, and the chuck collisions it found.
@@ -323,7 +333,7 @@ class GCodePlotterWidget(QWidget):
         the check agree. Without a diameter the check treats every diameter as
         blocked, and the hatching spans the full width to say so.
         """
-        diameter = self.parser.chuck_diameter
+        diameter = self.analysis.chuck_diameter
         colour = CHUCK
         # Faint: it is a boundary to stay out of, and it can fill half the
         # picture when the view is zoomed out.
@@ -336,11 +346,11 @@ class GCodePlotterWidget(QWidget):
             # (0, 1) because the axes were just cleared and the paths that set
             # the real limits are drawn after this, which left the hatching a
             # one-millimetre sliver at the centre line.
-            self.ax.axvspan(self.parser.chuck_z - 50, self.parser.chuck_z, **style)
+            self.ax.axvspan(self.analysis.chuck_z - 50, self.analysis.chuck_z, **style)
         else:
             self.ax.add_patch(patches.Rectangle(
-                (self.parser.chuck_z - 50, -diameter), 50, 2 * diameter, **style))
-        self.ax.axvline(x=self.parser.chuck_z, color=colour, linestyle=':',
+                (self.analysis.chuck_z - 50, -diameter), 50, 2 * diameter, **style))
+        self.ax.axvline(x=self.analysis.chuck_z, color=colour, linestyle=':',
                         linewidth=1, alpha=0.5, zorder=0, label='Chuck Limit')
 
     def _draw_arc(self, arc, **style):
@@ -782,15 +792,16 @@ class GCodePlotterWidget(QWidget):
             return
 
         # Parse G-Code
-        self.toolpath = self.parser.parse(self.pending_code)
-        self._collisions = tuple(self.parser.collisions)
+        self.analysis = self.parser.analyze(self.pending_code)
+        self.toolpath = self.analysis.toolpath
+        self._collisions = self.analysis.collisions
         self._drawn_code = self.pending_code
         self.playback = PlaybackIndex(self.toolpath)
         # Straight collisions refer to the original move by identity.
         self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)
                          if isinstance(move, Move)}
         self._stock_cache = None
-        self._stock_playback = StockPlayback(self.toolpath, self.parser.tool_items)
+        self._stock_playback = StockPlayback(self.toolpath, self.analysis.tool_items)
         self._changes = sorted((change.line, change.tool)
                                for change in self.toolpath.tool_changes)
         self._drill_lines = self._lines_drilled()
@@ -931,7 +942,7 @@ class GCodePlotterWidget(QWidget):
         """
         if number in self._tool_art:
             return self._tool_art[number]
-        record = self.parser.tool_items.get(number)
+        record = self.analysis.tool_items.get(number)
         accent = self.colors['FANUC_YELLOW']
 
         def plotted(points):
@@ -1211,7 +1222,7 @@ class GCodePlotterWidget(QWidget):
     def _lines_drilled(self) -> frozenset:
         """The lines whose cuts a drill makes, so they get the drill's colour."""
         changes = sorted((change.line, change.tool) for change in self.toolpath.tool_changes)
-        tools = self.parser.tool_items
+        tools = self.analysis.tool_items
         return frozenset(move.line for move in self.toolpath.moves
                          if isinstance(move, Move) and move.purpose == 'cut'
                          and body_for(tools.get(tool_at(move.line, changes))).kind == 'drill')
@@ -1288,10 +1299,20 @@ class GCodePlotterWidget(QWidget):
         self._draw_highlight()
         self._render_motion()
 
-    def set_tools(self, tools: dict):
+    def set_tools(self, tools: dict, *, available: bool | None = None):
         """Invalidate compensation, tool outlines and stock after a library edit."""
         self.parser.source = None
+        self.parser.analysis = None
         self.parser.tool_items = tools
+        if available is not None:
+            self.parser.tools_available = available
+        self.analysis = ProgramAnalysis(
+            source=None,
+            chuck_z=self.parser.chuck_z,
+            chuck_diameter=self.parser.chuck_diameter,
+            tool_items=dict(tools),
+            tools_available=self.parser.tools_available,
+        )
         self._drawn_code = None
         self._do_update()
 

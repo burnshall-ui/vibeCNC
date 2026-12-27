@@ -6,14 +6,14 @@ import re
 import math
 from typing import List
 
-from .arc_geometry import sample_arc
+from .arc_geometry import ARC_SAMPLE_STEPS, sample_arc
 from .collision import first_collision_span, hits_chuck
 from .compensation import ArcTooTight, intersect_corners, left_normal, offset_arc, offset_segment
 from .fanuc_blocks import Block, BlockStop, read_blocks, tool_station
 from .fanuc_cycles import (AXIS_SCALE, GROOVE_PECK_LIMIT, PATTERN_PASS_LIMIT, THREAD_PASS_LIMIT,
                            box_corners, pattern_passes, peck_moves, roughing_levels, roughing_pass,
                            thread_depths, thread_moves)
-from .ir import Arc, Move, Stock, ToolChange, Toolpath
+from .ir import Arc, Move, ProgramAnalysis, Stock, ToolChange, Toolpath
 from .tool_data import insert_radius, nose_direction_of, nose_offset
 
 # G-codes whose X/Z/U/W/R words are dwell times, offsets or cycle parameters
@@ -65,7 +65,7 @@ class GCodeParser:
     # Points an arc is sampled at. The collision check needs them because an
     # arc bulges away from its chord, and the roughing cycle needs them to know
     # where the contour actually runs.
-    ARC_SAMPLE_STEPS = 24
+    ARC_SAMPLE_STEPS = ARC_SAMPLE_STEPS
 
     def __init__(self, chuck_z: float = -5.0, chuck_diameter: float = None, *, tools=None):
         self.chuck_z = chuck_z  # Chuck face: anything behind it is inside the chuck
@@ -160,6 +160,12 @@ class GCodeParser:
         # G00 and M03 as the control shows them, so not in the IR either.
         self.modal = {}
         self.toolpath = Toolpath()
+        self.analysis: ProgramAnalysis | None = None
+
+    def analyze(self, gcode: str) -> ProgramAnalysis:
+        """Parse gcode and return the completed ProgramAnalysis snapshot."""
+        self.parse(gcode)
+        return self.analysis
 
     def parse(self, gcode: str) -> Toolpath:
         """Reads a program into its toolpath (ir.Toolpath), which is also kept
@@ -207,6 +213,21 @@ class GCodeParser:
                                  tool_changes=tuple(self._tool_changes),
                                  stock=stock, skipped=frozenset(self._skip))
         self.source = gcode
+        self.analysis = ProgramAnalysis(
+            source=gcode,
+            toolpath=self.toolpath,
+            blocks=self.blocks,
+            modal=dict(self.modal),
+            stops=dict(self.stops),
+            warnings=tuple(self.warnings),
+            collisions=tuple(self.collisions),
+            program_end=dict(self.program_end) if self.program_end is not None else None,
+            cycle_lines=frozenset(self.cycle_lines),
+            chuck_z=self.chuck_z,
+            chuck_diameter=self.chuck_diameter,
+            tool_items=dict(self.tool_items),
+            tools_available=self.tools_available,
+        )
         return self.toolpath
 
     @staticmethod

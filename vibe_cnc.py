@@ -184,8 +184,8 @@ class Main(QMainWindow):
         chuck_diameter = machine.get('chuck_diameter')
         self.plotter = GCodePlotterWidget(self.cfg_colors, chuck_z=chuck_z,
                                           chuck_diameter=chuck_diameter,
-                                          tools=self.table.model().tool_data)
-        self.plotter.parser.tools_available = self.table.model().tools_available
+                                          tools=self.table.model().tool_data,
+                                          tools_available=self.table.model().tools_available)
         # The position display above the picture, the timeline below it.
         self.dro = DroPanel(self.cfg_colors)
         self.timeline = Timeline(self.cfg_colors)
@@ -701,8 +701,7 @@ class Main(QMainWindow):
         if self.sim_state != "STOPPED":
             self._sim_stop()
         model = self.table.model()
-        self.plotter.parser.tools_available = model.tools_available
-        self.plotter.set_tools(model.tool_data)
+        self.plotter.set_tools(model.tool_data, available=model.tools_available)
 
     def _on_editor_changed(self):
         """A new program invalidates both the running and the held cursor."""
@@ -899,7 +898,7 @@ class Main(QMainWindow):
         self.sim_timer.setInterval(self._sim_interval())
 
         self.sim_current_line += 1
-        stop = self.plotter.parser.stops.get(line_num)
+        stop = self.plotter.analysis.stops.get(line_num)
         if stop and stop.kind == "end":
             self._sim_stop()
             self._append_system_message(f"Program finished ({stop.code})")
@@ -948,7 +947,7 @@ class Main(QMainWindow):
 
     def _modal_at(self, line_num: int):
         """The parser's modal state after a line, or the nearest one before it."""
-        modal = self.plotter.parser.modal
+        modal = self.plotter.analysis.modal
         for line in range(line_num, 0, -1):
             if line in modal:
                 return modal[line]
@@ -957,7 +956,7 @@ class Main(QMainWindow):
     def _show_block(self, line_num: int):
         """Tells the position display which block runs: its modal state, its tool, its text."""
         modal = self._modal_at(line_num)
-        tool = self.plotter.parser.tool_items.get((modal or {}).get('tool') or 0)
+        tool = self.plotter.analysis.tool_items.get((modal or {}).get('tool') or 0)
         self.dro.set_state(modal, tool)
         text = self.sim_lines[line_num - 1] if 0 < line_num <= len(self.sim_lines) else ''
         self.dro.set_block(text)
@@ -971,7 +970,7 @@ class Main(QMainWindow):
 
     def _on_program_parsed(self):
         """A program was drawn: the timeline gets its moves, each as long as it plays."""
-        moves = self.plotter.parser.toolpath.moves
+        moves = self.plotter.analysis.toolpath.moves
         if not moves:
             self.timeline.set_moves([], [])
             return
@@ -1207,7 +1206,7 @@ class Main(QMainWindow):
         code = self.editor.toPlainText()
         
         # Auto-Lint before Sim
-        findings = self.linter.run_all(code, parsed=self.plotter.parser)
+        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
         if findings:
             # Show error markers
             self._mark_findings(findings)
@@ -1250,7 +1249,7 @@ class Main(QMainWindow):
         code = self.editor.toPlainText()
         
         # Lint-Check
-        findings = self.linter.run_all(code, parsed=self.plotter.parser)
+        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
         if findings:
             self._mark_findings(findings)
             self.status.showMessage(f"⚠️ {summary(findings)} — copied to VM anyway", 5000)
@@ -1278,7 +1277,7 @@ class Main(QMainWindow):
     def lint_only(self):
         """Ctrl+L: Only linting, without AI"""
         code = self.editor.toPlainText()
-        findings = self.linter.run_all(code, parsed=self.plotter.parser)
+        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
 
         if findings:
             self._mark_findings(findings)
@@ -1298,7 +1297,7 @@ class Main(QMainWindow):
         # showed it as if it had been sent. It stays where it is, for AI
         # GENERATE.
         code = self.editor.toPlainText()
-        findings = self.linter.run_all(code, parsed=self.plotter.parser)
+        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
         
         if findings:
             self._mark_findings(findings)

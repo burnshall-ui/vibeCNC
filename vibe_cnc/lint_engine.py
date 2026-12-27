@@ -2,7 +2,7 @@ from typing import List
 
 from .diagnostics import ERROR, INFO, WARNING, Diagnostic
 from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, word
-from .ir import Move
+from .ir import Move, ProgramAnalysis
 from .lint_cycles import card_findings, groove_step_findings
 from .lint_machine import clearance_findings, compensation_findings, spindle_findings
 from .specs import load_specs
@@ -78,7 +78,7 @@ class LintEngine:
         apply. The caller decides; an analysis of the editor is always of a
         program, so one that merely lost its M30 still has its header checked.
         """
-        parser, lines, failure = self._parse(code, parsed)
+        analysis, lines, failure = self._parse(code, parsed)
         finds = []
         # 1) Header presence.
         #
@@ -139,7 +139,7 @@ class LintEngine:
         #    not finished, and the rule about the end -- the retract -- has
         #    nothing to look at, so a program that merely lost its M30 came
         #    through clean.
-        if not snippet and parser is not None and parser.program_end is None:
+        if not snippet and analysis is not None and analysis.program_end is None:
             finds.append(Diagnostic(len(lines), ERROR, "PROGRAM_END",
                                     "No program end: M30 (or M02) is missing.",
                                     hint="End the program with M30, after the retract."))
@@ -157,13 +157,13 @@ class LintEngine:
                                             related_code="G76"))
 
         # Execution checks all refer to this parse, including the tool table.
-        if parser is not None:
+        if analysis is not None:
             if not snippet:
-                finds.extend(spindle_findings(parser))
-            finds.extend(compensation_findings(parser, snippet))
-            finds.extend(groove_step_findings(parser))
-            finds.extend(self._parser_findings(parser, finds))
-            finds.extend(clearance_findings(parser, snippet))
+                finds.extend(spindle_findings(analysis))
+            finds.extend(compensation_findings(analysis, snippet))
+            finds.extend(groove_step_findings(analysis))
+            finds.extend(self._parser_findings(analysis, finds))
+            finds.extend(clearance_findings(analysis, snippet))
         else:
             # The checks that need the toolpaths did not run. Saying nothing
             # let such a program come out lint clean -- "no known faults"
@@ -211,6 +211,7 @@ class LintEngine:
     def _parse(self, code: str, parsed):
         """Reuse only a completed plot of this input on the same machine.
 
+        Accepts either a ProgramAnalysis snapshot or a GCodeParser instance.
         An edit can beat the redraw timer. Read that edit with the editor's
         tool snapshot without mutating its plot. AI drafts pass no plot.
         """
@@ -219,13 +220,22 @@ class LintEngine:
             from .gcode_parser import GCodeParser
             z = float(self.chuck_z) if self.chuck_z is not None else -5.0
             diameter = self.chuck_diameter if (self.chuck_diameter or 0) > 0 else None
-            if (parsed is not None and parsed.source == code
-                    and parsed.chuck_z == z and parsed.chuck_diameter == diameter):
-                return parsed, parsed.blocks, None
-            parser = GCodeParser(z, diameter, tools=parsed.tool_items if parsed else None)
+            if isinstance(parsed, ProgramAnalysis):
+                existing = parsed
+                tools, tools_available = parsed.tool_items, parsed.tools_available
+            elif parsed is not None:
+                existing = parsed.analysis if parsed.source is not None else None
+                tools, tools_available = parsed.tool_items, parsed.tools_available
+            else:
+                existing = tools = None
+                tools_available = True
+            if (existing is not None and existing.source == code
+                    and existing.chuck_z == z and existing.chuck_diameter == diameter):
+                return existing, existing.blocks, None
+            parser = GCodeParser(z, diameter, tools=tools)
             if parsed is not None:
-                parser.tools_available = parsed.tools_available
-            parser.parse(code)
+                parser.tools_available = tools_available
+            analysis = parser.analyze(code)
         except Exception as e:
             # Linting must never fail because the parser choked on something,
             # but the caller has to say that it did.
@@ -233,9 +243,9 @@ class LintEngine:
             # failed. Never call a failing word reader a second time.
             failure = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
             return None, parser.blocks if parser else (), failure
-        return parser, parser.blocks, None
+        return analysis, analysis.blocks, None
 
-    def _parser_findings(self, parser, existing) -> List[Diagnostic]:
+    def _parser_findings(self, analysis, existing) -> List[Diagnostic]:
         """Warnings the parser records while building the toolpaths, and the
         moves it found running into the chuck.
 
@@ -251,21 +261,21 @@ class LintEngine:
                  if f.rule == "VALUE_RANGE" and f.token}
         finds = [Diagnostic(w["line"], self.PARSER_SEVERITY.get(w["code"], WARNING),
                             w["code"], w["message"])
-                 for w in parser.warnings
+                 for w in analysis.warnings
                  if (w["line"], w.get("depth_word")) not in named]
         if self.chuck_z is not None:
-            finds.extend(self._collisions(parser))
+            finds.extend(self._collisions(analysis))
         return finds
 
-    def _collisions(self, parser) -> List[Diagnostic]:
+    def _collisions(self, analysis) -> List[Diagnostic]:
         """One finding per line that moves into the chuck zone."""
-        face = parser.chuck_z
-        diameter = parser.chuck_diameter
+        face = analysis.chuck_z
+        diameter = analysis.chuck_diameter
         where = (f"behind the chuck face at Z{face:g} and inside Ø{diameter:g}" if diameter
                  else f"behind the chuck face at Z{face:g} (no chuck diameter is set, so "
                       "every diameter there counts)")
         lines = sorted({hit.line if isinstance(hit, Move) else hit[2]
-                        for hit in parser.collisions})
+                        for hit in analysis.collisions})
         return [Diagnostic(line, ERROR, "CHUCK_COLLISION", f"The move runs into the chuck: {where}.",
                            hint="Keep the tool in front of the chuck face or outside the jaws; "
                                 "if the chuck values are wrong, correct them in Settings → Machine.")

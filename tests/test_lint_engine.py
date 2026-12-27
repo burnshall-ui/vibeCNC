@@ -759,6 +759,17 @@ class SharedParseTests(unittest.TestCase):
         self.assertIs(parser.toolpath, path)
         self.assertEqual(parser.program_end["line"], 2)
 
+    def test_lint_reuses_a_program_analysis_snapshot_directly(self):
+        from vibe_cnc.gcode_parser import GCodeParser
+        code = "G00 X30. Z2.\nG02 X40. Z-3. R5.\nM30"
+        analysis = GCodeParser(chuck_z=-50, chuck_diameter=60, tools={}).analyze(code)
+        engine = LintEngine(machine_cfg())
+        with patch.object(GCodeParser, "parse", side_effect=AssertionError("parsed twice")):
+            findings = engine.run_all(code, parsed=analysis)
+        # Arc clearance and spindle checks run directly off the ProgramAnalysis snapshot.
+        self.assertTrue(rules(findings, "SPINDLE_NOT_STARTED"))
+        self.assertTrue(rules(findings, "RETRACT_BEFORE_M30"))
+
 
 class BlockTests(unittest.TestCase):
     def test_blocks_keep_source_and_number_spelling(self):

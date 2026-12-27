@@ -2,20 +2,21 @@
 
 from typing import List
 
+from .arc_geometry import sample_arc
 from .diagnostics import ERROR, WARNING, Diagnostic
 from .ir import Arc
 from .tool_data import insert_radius, tip_number
 
 
-def spindle_findings(parser) -> List[Diagnostic]:
+def spindle_findings(analysis) -> List[Diagnostic]:
     """Report the first cut or cycle in each interval without a spindle start."""
-    cuts = {move.line for move in parser.toolpath.moves if move.purpose != "rapid"}
+    cuts = {move.line for move in analysis.toolpath.moves if move.purpose != "rapid"}
     found = []
     reported = False
-    for line, state in parser.modal.items():
+    for line, state in analysis.modal.items():
         if state["spindle"] in ("M03", "M04"):
             reported = False
-        elif not reported and (line in cuts or line in parser.cycle_lines):
+        elif not reported and (line in cuts or line in analysis.cycle_lines):
             found.append(Diagnostic(line, ERROR, "SPINDLE_NOT_STARTED",
                                     "The tool cuts with the spindle not running: no M03 or M04 "
                                     "before this move, or an M05 since.",
@@ -25,22 +26,22 @@ def spindle_findings(parser) -> List[Diagnostic]:
     return found
 
 
-def compensation_findings(parser, snippet):
+def compensation_findings(analysis, snippet):
     """Check the selected tip and the first move under compensation."""
     finds = []
-    lines = parser.blocks
-    changes = {c.line: c.tool for c in parser.toolpath.tool_changes}
+    lines = analysis.blocks
+    changes = {c.line: c.tool for c in analysis.toolpath.tool_changes}
     first_moves = {}
-    for move in parser.toolpath.moves:
+    for move in analysis.toolpath.moves:
         first_moves.setdefault(move.line, move)
     pending_entry = False
     comp_active = False
     current_tool = None
-    tool_map = parser.tool_items
+    tool_map = analysis.tool_items
     library_reported = False
 
     for ln in lines:
-        if ln.line not in parser.modal:
+        if ln.line not in analysis.modal:
             continue
         # Tool change
         if ln.line in changes:
@@ -66,7 +67,7 @@ def compensation_findings(parser, snippet):
         if enable:
             comp_active = True
             # Tool radius exists?
-            if not parser.tools_available:
+            if not analysis.tools_available:
                 if not library_reported:
                     finds.append(Diagnostic(ln.line, WARNING, "TOOL_LIBRARY_UNAVAILABLE",
                                             "Cannot read tools.json. Tool compensation is unavailable."))
@@ -127,7 +128,7 @@ def _obstruction(stock, cut, home, z):
     return "with no STOCK comment the face is taken at the work zero, Z0"
 
 
-def clearance_findings(parser, snippet):
+def clearance_findings(analysis, snippet):
     """Check before a T block and after the last move at M02 or M30.
 
     The turret can index before a move on the same line finishes. A G28
@@ -138,16 +139,16 @@ def clearance_findings(parser, snippet):
     and endpoints, excluding the approach point in air. A cycle returning
     in front of the face counts as clear. Z0 is assumed without STOCK.
     """
-    path = parser.toolpath
+    path = analysis.toolpath
     changes = {c.line: c for c in path.tool_changes}
     moves = iter(path.moves)
     move = next(moves, None)
     cut = tool = None
     home = False
     finds = []
-    for block in parser.blocks:
+    for block in analysis.blocks:
         line = block.line
-        if line not in parser.modal:
+        if line not in analysis.modal:
             continue
         change = changes.get(line)
         if change and change.tool not in (0, tool):
@@ -173,13 +174,13 @@ def clearance_findings(parser, snippet):
         while move is not None and move.line == line:
             home = False
             if move.purpose != "rapid":
-                points = parser._sample_arc(move)[1:] if isinstance(move, Arc) else [move.end]
+                points = sample_arc(move)[1:] if isinstance(move, Arc) else [move.end]
                 for _, z in points:
                     if cut is None or z > cut[0]:
                         cut = z, line
             move = next(moves, None)
 
-    end = parser.program_end
+    end = analysis.program_end
     if not snippet and end and end["code"] != "M99":
         why = _obstruction(path.stock, cut, home, end["z"])
         if why:
