@@ -4,12 +4,7 @@ The worker body runs on a QThreadPool thread and its callback touches widgets,
 so the signal has to be delivered on the thread that owns them. This checks the
 contract rather than the connection flag: the callback must arrive on the main
 thread, whatever Qt decides internally.
-
-vibe_cnc.py sits next to the vibe_cnc package and is shadowed by it on import,
-so it is loaded from its path.
 """
-import importlib.util
-import os
 import threading
 import time
 import unittest
@@ -17,22 +12,14 @@ import unittest
 from PyQt6.QtCore import QThreadPool
 from PyQt6.QtWidgets import QApplication
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def load_app_module():
-    spec = importlib.util.spec_from_file_location("vibe_cnc_app",
-                                                  os.path.join(ROOT, "vibe_cnc.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from vibe_cnc.ai_worker import AIWorker
+from vibe_cnc.verifier import Attempt, CLEAN, Outcome
 
 
 class AIWorkerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
-        cls.module = load_app_module()
 
     def _run(self, fn, args=()):
         """Runs one worker and pumps the event loop until its callback lands."""
@@ -43,7 +30,7 @@ class AIWorkerTests(unittest.TestCase):
             seen["ok"] = ok
             seen["resp"] = resp
 
-        worker = self.module.AIWorker(fn, args, callback)
+        worker = AIWorker(fn, args, callback)
         QThreadPool.globalInstance().start(worker)
 
         deadline = time.monotonic() + 5.0
@@ -64,6 +51,16 @@ class AIWorkerTests(unittest.TestCase):
 
         self.assertTrue(seen["ok"])
         self.assertEqual(seen["resp"], "got 42")
+
+    def test_generation_delivers_the_complete_verifier_outcome(self):
+        attempt = Attempt(answer="example", code="G01 X10.", blocks=1)
+        outcome = Outcome((attempt,), attempt, snippet=True, stop=CLEAN)
+
+        seen = self._run(lambda: (True, outcome))
+
+        self.assertTrue(seen["ok"])
+        self.assertIs(seen["resp"], outcome)
+        self.assertIs(seen["thread"], threading.main_thread())
 
     def test_worker_body_runs_off_the_main_thread(self):
         # Otherwise the queued delivery above would prove nothing.

@@ -2,7 +2,7 @@
 import html, os, sys, re
 from datetime import datetime
 
-from PyQt6.QtCore import Qt, QSize, QTimer, QSettings, QObject, pyqtSignal, QRunnable, QThreadPool, pyqtSlot
+from PyQt6.QtCore import Qt, QSize, QTimer, QSettings, QThreadPool
 from PyQt6.QtGui import QAction, QKeySequence, QCloseEvent, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QSplitter,
@@ -21,6 +21,7 @@ from vibe_cnc.specs import control_of, load_specs
 from vibe_cnc import ui_styles, verifier
 from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, cut_note, read_policies
 from vibe_cnc.ai_client import AIClient, backend_of
+from vibe_cnc.ai_worker import AIWorker
 from vibe_cnc.camotics_bridge import CamoticsBridge
 from vibe_cnc.gcode_plotter import GCodePlotterWidget
 from vibe_cnc.gcode_completer import install_completer
@@ -29,38 +30,10 @@ from vibe_cnc.dro_panel import DroPanel
 from vibe_cnc.timeline import Timeline
 from vibe_cnc.playback import PlaybackController, PlaybackFrame
 
+from vibe_cnc.dialogs import FindReplaceDialog, MacroEditorDialog, ToolEditorDialog, SettingsDialog
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-class AIWorkerSignals(QObject):
-    """Signals for AIWorker (QRunnable can't have signals directly)"""
-    # object, not str: a generation hands back the verifier's whole outcome.
-    finished = pyqtSignal(bool, object)
-
-class AIWorker(QRunnable):
-    def __init__(self, fn, args, callback):
-        super().__init__()
-        self.fn = fn
-        self.args = args
-        self.callback = callback
-        self.signals = AIWorkerSignals()
-        # Explicitly queued: run() executes on a QThreadPool thread, and the
-        # callback touches widgets, so it has to be delivered on the thread that
-        # owns them. AutoConnection happens to do the right thing here only
-        # because this QObject is constructed on the main thread — that is where
-        # the signals object gets its affinity from, and it is an accident of
-        # the call site rather than something this class guarantees.
-        self.signals.finished.connect(callback, Qt.ConnectionType.QueuedConnection)
-
-    @pyqtSlot()
-    def run(self):
-        try:
-            ok, resp = self.fn(*self.args)
-        except Exception as e:
-            ok, resp = False, f"❌ AI thread error: {type(e).__name__}: {e}"
-        self.signals.finished.emit(ok, resp)
-
-
-from vibe_cnc.dialogs import FindReplaceDialog, MacroEditorDialog, ToolEditorDialog, SettingsDialog
 
 class Main(QMainWindow):
     def __init__(self):
@@ -394,7 +367,7 @@ class Main(QMainWindow):
         worker = AIWorker(fn, args, lambda ok, resp, handler=completion_handler: self._on_ai_task_finished(ok, resp, handler))
         QThreadPool.globalInstance().start(worker)
 
-    def _on_ai_task_finished(self, ok: bool, resp: str, handler):
+    def _on_ai_task_finished(self, ok: bool, resp: object, handler):
         try:
             handler(ok, resp)
         finally:
