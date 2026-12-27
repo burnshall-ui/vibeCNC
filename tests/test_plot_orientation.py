@@ -264,6 +264,23 @@ class PlotViewTests(unittest.TestCase):
         widget.set_gcode("G00 X40. Z0.\nG01 Z100.")
         self.assertGreaterEqual(widget.ax.get_xlim()[1], 100.)
 
+    def test_opposite_wheel_steps_restore_the_view_around_the_pointer(self):
+        from types import SimpleNamespace
+        widget = self.plotter(self.PART)
+        ax = widget.ax
+        bounds = (*ax.get_xlim(), *ax.get_ylim())
+        point = (-7., 25.)
+        anchor = ax.transData.transform(point)
+        for button in ('up', 'down'):
+            widget._on_scroll(SimpleNamespace(inaxes=ax, button=button,
+                                              xdata=point[0], ydata=point[1]))
+            if button == 'up':
+                self.assertLess(ax.get_xlim()[1] - ax.get_xlim()[0], bounds[1] - bounds[0])
+            for value, expected in zip(ax.transData.transform(point), anchor):
+                self.assertAlmostEqual(value, expected)
+        for value, expected in zip((*ax.get_xlim(), *ax.get_ylim()), bounds):
+            self.assertAlmostEqual(value, expected)
+
     def test_manual_zoom_survives_an_edit_until_fit_is_requested(self):
         from types import SimpleNamespace
         widget = self.plotter(self.PART)

@@ -725,38 +725,16 @@ class ToolpathPlotWidget(QWidget):
         return closest_line(self.toolpath, (click_x, click_z), self.live_max_line)
 
     def _on_scroll(self, event):
-        """Mouse wheel zoom event"""
-        if event.inaxes != self.ax:
+        """Scale both axes around the pointer with mutually inverse steps."""
+        if event.inaxes != self.ax or event.button not in ('up', 'down'):
             return
-
-        # Zoom factor
-        zoom_factor = 1.2 if event.button == 'up' else 0.8
-
-        # Current zoom range
-        xlim = self.ax.get_xlim()
-        ylim = self.ax.get_ylim()
-
-        # Mouse position in data coordinates
-        xdata, ydata = event.xdata, event.ydata
-
-        # New zoom range (centered on mouse position)
-        new_width = (xlim[1] - xlim[0]) / zoom_factor
-        new_height = (ylim[1] - ylim[0]) / zoom_factor
-
-        # Calculate offset to mouse position
-        relx = (xdata - xlim[0]) / (xlim[1] - xlim[0])
-        rely = (ydata - ylim[0]) / (ylim[1] - ylim[0])
-
-        new_xlim = (xdata - new_width * relx, xdata + new_width * (1 - relx))
-        new_ylim = (ydata - new_height * rely, ydata + new_height * (1 - rely))
-
-        # Set new limits
-        self.ax.set_xlim(new_xlim)
-        self.ax.set_ylim(new_ylim)
-        self._last_xlim = new_xlim
-        self._last_ylim = new_ylim
-        self._manual_zoom = True  # User zoomed manually
-
+        scale = 1. / 1.2 if event.button == 'up' else 1.2
+        z, x = event.xdata, event.ydata
+        self._last_xlim = tuple(z + (edge - z) * scale for edge in self.ax.get_xlim())
+        self._last_ylim = tuple(x + (edge - x) * scale for edge in self.ax.get_ylim())
+        self.ax.set_xlim(self._last_xlim)
+        self.ax.set_ylim(self._last_ylim)
+        self._manual_zoom = True
         self._invalidate()
         self.canvas.draw_idle()
 
