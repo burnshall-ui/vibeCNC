@@ -125,8 +125,10 @@ On macOS, use Command for the Ctrl shortcuts shown below.
 
 Check these settings in `config.yaml` against your setup.
 
-- `machine.control` selects the spec folder. The only supported value is
-  `fanuc_0i_tf` (FANUC system A).
+- `machine.control` selects the parser and matching specifications at
+  startup. The default and only supported profile is `fanuc_0i_tf` (FANUC
+  system A). An unknown profile or missing required cycle card stops startup
+  with a configuration error. Check `config.yaml` and [the profile](specs/fanuc_0i_tf/).
 - `machine.chuck_z_limit` locates the chuck face. Use the measured outside
   diameter over the jaws for `machine.chuck_diameter`. While it is unset,
   every diameter behind the face counts as blocked.

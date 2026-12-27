@@ -46,6 +46,8 @@ def _state_field(owner, name):
 class GCodeParser:
     """Parser for Fanuc lathe G-code (X=diameter, Z=length)"""
 
+    CONTROL_ID = "fanuc_0i_tf"
+
     # Points an arc is sampled at. The collision check needs them because an
     # arc bulges away from its chord, and the roughing cycle needs them to know
     # where the contour actually runs.
@@ -189,6 +191,7 @@ class GCodeParser:
         self.source = gcode
         self.analysis = ProgramAnalysis(
             source=gcode,
+            control_id=self.CONTROL_ID,
             toolpath=self.toolpath,
             blocks=self.blocks,
             modal=dict(self.modal),
@@ -503,7 +506,7 @@ class GCodeParser:
         """Read a resolved contour in isolation and sample its arcs."""
         # Walked with a parser of its own so the contour blocks cannot leave
         # anything behind in the real paths -- they are a shape, not moves.
-        reader = GCodeParser(chuck_z=self.chuck_z,
+        reader = type(self)(chuck_z=self.chuck_z,
                              chuck_diameter=self.chuck_diameter, tools=self.tool_items)
         reader.x, reader.z = self.x, self.z
         reader.mode = self.mode

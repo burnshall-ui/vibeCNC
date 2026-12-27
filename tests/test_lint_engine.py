@@ -755,6 +755,19 @@ class CardRuleTests(unittest.TestCase):
 
 
 class SharedParseTests(unittest.TestCase):
+    def test_foreign_or_untagged_snapshot_cannot_hide_a_collision(self):
+        from dataclasses import replace
+        from vibe_cnc.gcode_parser import GCodeParser
+        code = "G00 X30 Z-60"
+        analysis = GCodeParser(chuck_z=-50, chuck_diameter=60, tools={}).analyze(code)
+        self.assertTrue(analysis.collisions)
+        engine = LintEngine(machine_cfg())
+        for control_id in ("another_control", None):
+            with self.subTest(control_id=control_id):
+                foreign = replace(analysis, control_id=control_id, collisions=())
+                found = engine.run_all(code, parsed=foreign)
+                self.assertTrue(rules(found, "CHUCK_COLLISION"))
+
     def test_only_the_same_text_and_machine_can_reuse_a_plot(self):
         from vibe_cnc.gcode_parser import GCodeParser
         code = "G00 X40 Z-10\nM30"

@@ -5,7 +5,8 @@ from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, word
 from .ir import Move, ProgramAnalysis
 from .lint_cycles import card_findings, groove_step_findings
 from .lint_machine import clearance_findings, compensation_findings, spindle_findings
-from .specs import control_of, load_specs
+from .controls import Control, load_control
+from .specs import SpecError, control_of
 
 
 def is_snippet(code: str) -> bool:
@@ -56,7 +57,7 @@ class LintEngine:
     # block up top still has a header, it just starts further down.
     HEADER_LINES = 5
 
-    def __init__(self, cfg, *, specs=None):
+    def __init__(self, cfg, *, control: Control | None = None, specs=None):
         p = cfg.data.get("policies", {})
         self.required = p.get("require_header_codes", ["G18","G40","G80","G97"])
         self.req_units = p.get("require_units", "G21")
@@ -70,7 +71,12 @@ class LintEngine:
         self.chuck_diameter = machine.get("chuck_diameter")
         # What the cycles take, from specs/. A broken card raises here and
         # names its file and key: linting with half the rules would look clean.
-        self.specs = specs if specs is not None else load_specs(control=control_of(cfg))
+        self.control = control if control is not None else load_control(cfg)
+        if self.control.id != control_of(cfg):
+            raise SpecError("machine.control does not match the selected lint profile")
+        if specs is not None and specs != self.control.specs:
+            raise SpecError("Lint specs do not match the selected control")
+        self.specs = self.control.specs
         self.cards = self.specs.cycles
 
     def run_all(self, code: str, snippet: bool = False, *, parsed=None) -> List[Diagnostic]:
@@ -221,24 +227,22 @@ class LintEngine:
         """
         parser = None
         try:
-            from .gcode_parser import GCodeParser
             z = float(self.chuck_z) if self.chuck_z is not None else -5.0
             diameter = self.chuck_diameter if (self.chuck_diameter or 0) > 0 else None
+            existing = tools = tools_available = None
             if isinstance(parsed, ProgramAnalysis):
-                existing = parsed
-                tools, tools_available = parsed.tool_items, parsed.tools_available
-            elif parsed is not None:
+                if parsed.control_id == self.control.id:
+                    existing = parsed
+                    tools, tools_available = parsed.tool_items, parsed.tools_available
+            elif isinstance(parsed, self.control.parser_type):
                 existing = parsed.analysis if parsed.source is not None else None
                 tools, tools_available = parsed.tool_items, parsed.tools_available
-            else:
-                existing = tools = None
-                tools_available = True
-            if (existing is not None and existing.source == code
+            if (existing is not None and existing.control_id == self.control.id
+                    and existing.source == code
                     and existing.chuck_z == z and existing.chuck_diameter == diameter):
                 return existing, existing.blocks, None
-            parser = GCodeParser(z, diameter, tools=tools)
-            if parsed is not None:
-                parser.tools_available = tools_available
+            parser = self.control.new_parser(z, diameter, tools=tools,
+                                             tools_available=tools_available)
             analysis = parser.analyze(code)
         except Exception as e:
             # Linting must never fail because the parser choked on something,

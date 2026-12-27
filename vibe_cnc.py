@@ -18,7 +18,8 @@ from vibe_cnc.macro_model import MacroModel
 from vibe_cnc.gcode_highlighter import GCodeHighlighter, GCodeEditor, TitlePanel
 from vibe_cnc.diagnostics import blocking, errors, summary
 from vibe_cnc.lint_engine import LintEngine
-from vibe_cnc.specs import control_of, load_specs
+from vibe_cnc.controls import load_control
+from vibe_cnc.specs import SpecError
 from vibe_cnc import ui_styles, verifier
 from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, read_policies
 from vibe_cnc.assist_format import AssistFormatter
@@ -61,9 +62,10 @@ class Main(QMainWindow):
         self.cfg = SettingsManager(cfg_path)
         self.cfg_colors = self.cfg.colors()
         self.assist_format = AssistFormatter(self.cfg_colors)
-        self.specs = load_specs(control=control_of(self.cfg))
+        self.control = load_control(self.cfg)
+        self.specs = self.control.specs
         self.ai = AIClient(self.cfg)
-        self.linter = LintEngine(self.cfg, specs=self.specs)
+        self.linter = LintEngine(self.cfg, control=self.control)
         self.camotics = CamoticsBridge(self.cfg)
 
         # --- LEFT: Tools/Macros with tabs ---
@@ -152,7 +154,8 @@ class Main(QMainWindow):
         machine = self.cfg.data.get('machine', {})
         chuck_z = machine.get('chuck_z_limit', -5.0)
         chuck_diameter = machine.get('chuck_diameter')
-        self.plotter = GCodePlotterWidget(self.cfg_colors, chuck_z=chuck_z,
+        self.plotter = GCodePlotterWidget(self.cfg_colors, control=self.control,
+                                          chuck_z=chuck_z,
                                           chuck_diameter=chuck_diameter,
                                           tools=self.table.model().tool_data,
                                           tools_available=self.table.model().tools_available)
@@ -1136,7 +1139,11 @@ def main() -> int:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
     app = QApplication(sys.argv)
-    win = Main()
+    try:
+        win = Main()
+    except SpecError as error:
+        QMessageBox.critical(None, "Control configuration error", str(error))
+        return 1
     win.show()
     rc = app.exec()
 

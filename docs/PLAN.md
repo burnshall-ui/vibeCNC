@@ -80,10 +80,18 @@ styling and scaling.
 
 ### B. Control specifications
 
-`machine.control` selects a folder under [specs/](../specs/).
-[specs.py](../vibe_cnc/specs.py) loads TOML with `tomllib` and rejects
-invalid control names, unknown folders and malformed cards. The only
-shipped folder is [fanuc_0i_tf](../specs/fanuc_0i_tf/).
+[controls.py](../vibe_cnc/controls.py) resolves `machine.control` at
+startup. Each registered ID pairs a parser type with its required cycle
+cards. [specs.py](../vibe_cnc/specs.py) loads the matching TOML data.
+An unregistered ID, invalid specs or missing required cards stop startup.
+The sole implemented profile is [fanuc_0i_tf](../specs/fanuc_0i_tf/).
+
+The editor and linter share one `Control`. Each gets a separate parser
+when needed. Completion and AI prompts use the same specs. The verifier
+uses the editor's linter, and both evals resolve the same profile even
+when `--no-cards` omits reference text from prompts. A cached analysis
+must match the control ID, source and chuck settings. Untagged or foreign
+snapshots can be displayed but must be parsed again before lint.
 
 - [dialect.toml](../specs/fanuc_0i_tf/dialect.toml) supplies code
   descriptions for autocomplete and prompts.
@@ -155,7 +163,7 @@ cycle lines, chuck settings and the tool snapshot.
 ## Rendering and playback
 
 `ToolpathPlotWidget.set_analysis()` accepts a completed snapshot without
-constructing a FANUC parser. `GCodePlotterWidget` adapts the editor's FANUC
+constructing a parser. `GCodePlotterWidget` adapts the editor's
 text and tool changes to that interface. Reframing reuses the loaded
 analysis and playback index.
 
@@ -177,17 +185,16 @@ chuck check is independent of this display model.
 
 ## FANUC dependency inventory
 
-**Changing `machine.control` alone would mix a new profile with FANUC
-execution.** The setting selects TOML data. The following inventory covers
-the runtime paths that need review before enabling another control.
+The registry prevents a TOML-only profile from running. Before registering
+another parser, review the following dependencies for that control.
 Paths are relative to [vibe_cnc/](../vibe_cnc/) unless linked elsewhere.
 
 ### Execution and checking
 
 | Area | Current dependency | Check for a second control |
 |---|---|---|
-| Selection | `specs.py` defaults to `fanuc_0i_tf` and loads G/M tables and cycle cards. [The template](../config.example.yaml) and [main window](../vibe_cnc.py) select it. `dialogs/settings.py` has no controller selector. | Bind an implemented parser and matching specs together. Reject incomplete combinations. |
-| Parser construction | `gcode_plotter.GCodePlotterWidget` creates `GCodeParser`. `lint_engine.LintEngine._parse` creates another on cache misses, including drafts. `gcode_parser._contour_points` creates a private reader. | Exercise editor, pending edits, tool changes and generation. Include the control identity when reusing a snapshot across profiles. |
+| Selection | `controls.py` registers FANUC. [The template](../config.example.yaml) and [main window](../vibe_cnc.py) select it. `dialogs/settings.py` has no controller selector. | Add a profile only when its parser, specs and checks agree. |
+| Parser construction | `Control.new_parser` supplies the editor, pending edits and draft checks. A contour uses a separate reader of the same parser type. | Verify parser isolation, tool updates and the control ID on each snapshot. |
 | Source and motion | `fanuc_blocks.py` reads comments, words, STOCK, T offsets, pauses and ends. `fanuc_modal.py` interprets groups and block repeats. `gcode_parser.py` dispatches cycles, non-motion blocks, contour skipping and G41/G42. | Verify source rows, units, diameter conversion, stop precedence, compensation and modal persistence. |
 | Cycles and arcs | `fanuc_contours.py`, `fanuc_arcs.py`, `fanuc_cycle_calls.py` and `fanuc_cycles.py` encode P/Q references, R sign, I/K offsets, packed fields, return paths and pass limits. | Test each control against independent geometry fixtures, including failure cases. |
 | Lint | `lint_engine.py` uses FANUC words, end codes, headers, G50/G96 and G76. `lint_cycles.py` interprets packed fields and G74/G75 blade steps. `lint_machine.py` interprets spindle, compensation, tool changes and reference returns. | Separate configurable shop expectations from execution semantics and test whole programs and snippets. |
@@ -219,15 +226,12 @@ Paths are relative to [vibe_cnc/](../vibe_cnc/) unless linked elsewhere.
 
 ## Next steps
 
-1. **Control selection.** Use the [dependency inventory](#fanuc-dependency-inventory)
-   to check that the editor, lint fallback and verifier all execute the
-   selected profile. Keep the existing FANUC fixtures as the baseline.
-2. **Second controller.** Once selected, implement its parser and profile
+1. **Second controller.** Once selected, implement its parser and profile
    against `ProgramAnalysis` and `Toolpath`. Test its output in the shared
    view. Revisit control selection, modal readout, shop rules, prompt
    selection, the verifier's deletion checks and tool-word formatting.
    Define a common parser interface from the two actual implementations.
-3. **Independent generation tasks.** Choose parts that differ from card
+2. **Independent generation tasks.** Choose parts that differ from card
    examples. Consider tool calling only if measured results justify it.
 
 ### Open questions

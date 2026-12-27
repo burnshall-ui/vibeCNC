@@ -1,4 +1,4 @@
-"""Lathe toolpath rendering and the editor's FANUC text adapter."""
+"""Lathe toolpath rendering and the editor's configured text adapter."""
 
 import math
 import time
@@ -18,7 +18,8 @@ import matplotlib.patches as patches
 
 # GCodeParser lives in gcode_parser so it stays importable without a GUI stack.
 # Re-exported here because this module has always been its import site.
-from vibe_cnc.gcode_parser import GCodeParser
+from vibe_cnc.gcode_parser import GCodeParser as GCodeParser
+from vibe_cnc.controls import Control, load_control
 from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
 from vibe_cnc.playback import PlaybackIndex
@@ -935,15 +936,15 @@ class ToolpathPlotWidget(QWidget):
 
 
 class GCodePlotterWidget(ToolpathPlotWidget):
-    """Adapt the editor's FANUC source and tool library to the snapshot view."""
+    """Adapt the editor's configured source and tool library to the snapshot view."""
 
     def __init__(self, colors: dict, chuck_z: float = -5.0,
                  chuck_diameter: float = None, parent=None, *,
-                 tools=None, tools_available: bool | None = None):
+                 tools=None, tools_available: bool | None = None, control: Control | None = None):
         super().__init__(colors, parent)
-        self.parser = GCodeParser(chuck_z=chuck_z, chuck_diameter=chuck_diameter, tools=tools)
-        if tools_available is not None:
-            self.parser.tools_available = tools_available
+        self.control = control if control is not None else load_control()
+        self.parser = self.control.new_parser(chuck_z, chuck_diameter, tools=tools,
+                                              tools_available=tools_available)
         self.analysis = self._empty_analysis()
         self.pending_code = None
         self.update_timer = QTimer(self)
@@ -952,6 +953,7 @@ class GCodePlotterWidget(ToolpathPlotWidget):
 
     def _empty_analysis(self):
         return ProgramAnalysis(
+            control_id=self.control.id,
             chuck_z=self.parser.chuck_z,
             chuck_diameter=self.parser.chuck_diameter,
             tool_items=dict(self.parser.tool_items),

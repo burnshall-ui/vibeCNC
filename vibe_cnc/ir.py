@@ -106,6 +106,8 @@ class ProgramAnalysis:
     chuck_diameter: Optional[float] = None
     tool_items: Mapping[int, dict] = field(default_factory=dict)
     tools_available: bool = True
+    # Untagged snapshots may be displayed but cannot satisfy a lint cache lookup.
+    control_id: Optional[str] = None
 
     def modal_at(self, line: int) -> dict | None:
         """Return the last executed row's state, including across skipped rows."""

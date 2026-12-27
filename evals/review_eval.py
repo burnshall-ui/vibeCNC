@@ -43,7 +43,8 @@ if ROOT not in sys.path:            # run as a file rather than with -m
 
 from vibe_cnc.analysis_prompt import build_analysis_prompt, code_for_review, read_policies
 from vibe_cnc.spec_context import cards_for_program
-from vibe_cnc.specs import control_of, load_specs
+from vibe_cnc.controls import load_control
+from vibe_cnc.specs import SpecError
 from vibe_cnc.lint_engine import LintEngine
 from vibe_cnc.tool_data import load_tools_json
 
@@ -708,7 +709,11 @@ def main(argv=None) -> int:
         ai.setdefault(SECTION_OF[backend_of(ai)], {})["model"] = args.model
     mode, model = model_of(settings)
 
-    cases, left_out = build_cases(load_programs(paths), LintEngine(settings), faults)
+    try:
+        control = load_control(settings)
+    except SpecError as error:
+        parser.error(str(error))
+    cases, left_out = build_cases(load_programs(paths), LintEngine(settings, control=control), faults)
     if args.no_clean:
         cases = [c for c in cases if c.fault != CLEAN]
     if not cases:
@@ -717,7 +722,7 @@ def main(argv=None) -> int:
 
     policies = read_policies(os.path.join(ROOT, "policies.md"))
     tools_json = load_tools_json()
-    specs = None if args.no_cards else load_specs(control=control_of(settings))
+    specs = None if args.no_cards else control.specs
     prompts = [case_prompt(c, policies, tools_json, specs) for c in cases]
 
     if not args.run:

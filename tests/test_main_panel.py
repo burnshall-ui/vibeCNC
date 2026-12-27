@@ -87,6 +87,38 @@ class PanelCase(unittest.TestCase):
 class OperatorPanelTests(PanelCase):
     # --- run state ---
 
+    def test_editor_lint_and_generation_use_the_same_control(self):
+        from vibe_cnc.controls import _PROFILES
+        from vibe_cnc.gcode_parser import GCodeParser
+
+        class RecordingParser(GCodeParser):
+            calls = []
+
+            def analyze(self, code):
+                self.calls.append((self, code))
+                return super().analyze(code)
+
+        name = RecordingParser.CONTROL_ID
+        with mock.patch.dict(_PROFILES, {name: (RecordingParser, _PROFILES[name][1])}):
+            win = self.window()
+            self.assertIs(win.control, win.plotter.control)
+            self.assertIs(win.control, win.linter.control)
+            self.assertIs(win.control.specs, win.completer.specs)
+            self.assertIsInstance(win.plotter.parser, RecordingParser)
+            self.assertEqual(win.plotter.analysis.control_id, win.control.id)
+            RecordingParser.calls.clear()
+            win.lint_only()
+            self.assertEqual(RecordingParser.calls, [])
+            win.editor.setPlainText("G00 X42")
+            win.lint_only()
+            self.assertEqual(RecordingParser.calls[-1][1], "G00 X42")
+            self.assertIsNot(RecordingParser.calls[-1][0], win.plotter.parser)
+            with mock.patch.object(win.ai, "chat", return_value=(True, "```nc\nG00 X44\n```")):
+                win._generate("Move to X44", snippet=True)
+            self.assertEqual(RecordingParser.calls[-1][1].strip(), "G00 X44")
+            self.assertIsNot(RecordingParser.calls[-1][0], win.plotter.parser)
+            self.assertEqual(win.plotter.analysis.source, PROGRAM)
+
     def test_lint_uses_the_plot_only_while_it_matches_the_editor(self):
         win = self.window()
         parser = win.plotter.parser

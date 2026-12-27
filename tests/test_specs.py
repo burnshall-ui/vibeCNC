@@ -280,5 +280,47 @@ verified = false
             control_dir("../fanuc_0i_tf")
 
 
+class ControlSelectionTests(unittest.TestCase):
+    def test_default_and_explicit_profiles_pair_specs_and_parser(self):
+        from vibe_cnc.controls import load_control
+        for cfg in ({}, {"machine": {"control": f" {DEFAULT_CONTROL} "}}):
+            control = load_control(cfg)
+            self.assertEqual(control.id, DEFAULT_CONTROL)
+            self.assertIs(control.specs, load_specs())
+            parser = control.new_parser(-50., 60., tools={}, tools_available=False)
+            snapshot = parser.analyze("G00 X40 Z-10")
+            self.assertEqual(snapshot.control_id, control.id)
+            self.assertEqual((snapshot.chuck_z, snapshot.chuck_diameter), (-50., 60.))
+            self.assertFalse(snapshot.tools_available)
+            self.assertIsNot(parser, control.new_parser(-50., 60.))
+
+    def test_specs_alone_cannot_enable_a_controller(self):
+        from unittest.mock import patch
+        from vibe_cnc.controls import load_control
+        with patch("vibe_cnc.controls.load_specs", return_value=load_specs()):
+            with self.assertRaisesRegex(SpecError, "machine.control.*data_only"):
+                load_control({"machine": {"control": "data_only"}})
+
+    def test_a_missing_card_cannot_disable_checks_silently(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from vibe_cnc.controls import load_control
+        specs = load_specs()
+        partial = replace(specs, cycles={k: v for k, v in specs.cycles.items() if k != "G76"})
+        with patch("vibe_cnc.controls.load_specs", return_value=partial):
+            with self.assertRaisesRegex(SpecError, "missing cycle cards.*G76"):
+                load_control()
+
+    def test_linter_rejects_mismatched_selection_or_cards(self):
+        from dataclasses import replace
+        from vibe_cnc.controls import load_control
+        control = load_control()
+        cfg = SimpleNamespace(data={"machine": {"control": "other"}})
+        with self.assertRaises(SpecError):
+            LintEngine(cfg, control=control)
+        with self.assertRaises(SpecError):
+            LintEngine(SimpleNamespace(data={}), specs=replace(control.specs, cycles={}))
+
+
 if __name__ == "__main__":
     unittest.main()
