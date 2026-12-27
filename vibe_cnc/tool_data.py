@@ -13,12 +13,18 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS_JSON = os.path.join(HERE, "tools", "tools.json")
 
 
-def load_tools_json() -> dict:
-    """The tool library as stored. An unreadable file yields an empty table."""
+def load_tools_json(*, strict=False) -> dict:
+    """The tool library as stored. An unreadable file yields an empty table unless strict."""
     try:
         with open(TOOLS_JSON, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except Exception:
+            data = json.load(handle)
+        rows = data.get("tool_table") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid tool table")
+        return data
+    except (OSError, ValueError):
+        if strict:
+            raise
         return {"tool_table": []}
 
 
@@ -114,17 +120,30 @@ NOSE_DIRECTION_LABELS = {
 }
 
 
-def nose_direction_of(tool: dict) -> int:
-    """The tip number of one tool record. Anything unusable reads as 0.
-
-    Falling back to 0 keeps the geometry defined; the lint engine is the place
-    that tells the operator the field is missing, see rule G41/G42.
-    """
+def tip_number(tool: dict) -> int | None:
+    """An explicit 0 is valid. Missing and unusable numbers remain unknown."""
+    value = tool.get("nose_direction") if tool else None
+    if isinstance(value, bool) or isinstance(value, float) and not value.is_integer():
+        return None
     try:
-        direction = int(tool.get("nose_direction"))
-    except (AttributeError, TypeError, ValueError):
-        return 0
-    return direction if direction in NOSE_OFFSETS else 0
+        direction = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return direction if direction in NOSE_OFFSETS else None
+
+
+def nose_direction_of(tool: dict) -> int:
+    """Geometry uses the centre when the operator has set no usable tip."""
+    return tip_number(tool) or 0
+
+
+def insert_radius(tool: dict) -> float:
+    """A missing or invalid nose radius leaves compensation off."""
+    try:
+        radius = float(tool.get("insert_radius_mm"))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return 0.0
+    return radius if math.isfinite(radius) and radius > 0 else 0.0
 
 
 # Tool types that cut a blade's width, width_mm in the record.

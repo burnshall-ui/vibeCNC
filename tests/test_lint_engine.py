@@ -459,6 +459,37 @@ class LintEngineNoseDirectionTests(unittest.TestCase):
                 findings = LintEngine(make_cfg()).run_all(self.PROGRAM)
         return rules(findings, "TNR_")
 
+    def test_tip_numbers_are_read_as_in_the_plot(self):
+        for direction in ("2", "0", 0):
+            with self.subTest(direction=direction):
+                self.assertFalse(self._compensation_findings(
+                    {"t": "1", "insert_radius_mm": 0.8, "nose_direction": direction}))
+        for invalid in ("unknown", 2.5, None, False):
+            with self.subTest(invalid=invalid):
+                found = self._compensation_findings(
+                    {"t": 1, "insert_radius_mm": 0.8, "nose_direction": invalid})
+                self.assertEqual([f.rule for f in found], ["TNR_NO_NOSE_DIRECTION"])
+
+    def test_unavailable_library_is_distinct_from_an_empty_tool(self):
+        with patch.object(tool_data, "TOOLS_JSON", "/nonexistent/tools.json"):
+            found = LintEngine(make_cfg()).run_all(self.PROGRAM, snippet=True)
+        self.assertEqual([f.rule for f in found], ["TOOL_LIBRARY_UNAVAILABLE"])
+
+    def test_one_library_for_the_program_and_both_contour_readers(self):
+        from tests.test_stock_model import WELLE
+        with patch.object(tool_data, "load_tools_json", return_value={"tool_table": []}) as load:
+            LintEngine(make_cfg()).run_all(WELLE)
+        self.assertEqual(load.call_count, 1)
+
+    def test_a_new_analysis_sees_a_changed_radius(self):
+        engine = LintEngine(make_cfg())
+        tool = {"t": 1, "nose_direction": 2, "insert_radius_mm": 0.8}
+        with patch.object(tool_data, "load_tools_json", return_value={"tool_table": [tool]}):
+            self.assertFalse(engine.run_all(self.PROGRAM, snippet=True))
+            tool["insert_radius_mm"] = "invalid"
+            found = engine.run_all(self.PROGRAM, snippet=True)
+        self.assertEqual([f.rule for f in found], ["TNR_NO_RADIUS"])
+
     def test_a_tool_without_a_tip_number_is_reported(self):
         findings = self._compensation_findings({"t": 1, "insert_radius_mm": 0.8})
 

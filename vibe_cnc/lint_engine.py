@@ -4,6 +4,7 @@ from .diagnostics import ERROR, INFO, WARNING, Diagnostic, Severity
 from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, tool_station, word
 from .ir import Arc, Move
 from .specs import load_specs
+from .tool_data import insert_radius, tip_number
 
 
 def is_snippet(code: str) -> bool:
@@ -167,25 +168,8 @@ class LintEngine:
         pending_entry = False
         comp_active = False
         current_tool = None
-        tool_map = {}
-        nose_numbers = set()
-        tool_table_loaded = False
-        try:
-            # tool_data needs no GUI stack, so this works on a bare
-            # interpreter too. The flag still matters for a missing or corrupt
-            # tools.json: without it the engine reported every tool's radius as
-            # missing rather than admitting it could not read the table.
-            from .tool_data import NOSE_OFFSETS, load_tools_json
-            nose_numbers = set(NOSE_OFFSETS)
-            j = load_tools_json()
-            for it in j.get("tool_table", []):
-                try:
-                    tool_map[int(it.get("t", 0))] = it
-                except Exception:
-                    pass
-            tool_table_loaded = True
-        except Exception:
-            tool_map = {}
+        tool_map = parser.tool_items if parser else {}
+        library_reported = False
 
         for i, ln in enumerate(lines):
             if parser is not None and i + 1 not in parser.modal:
@@ -215,14 +199,19 @@ class LintEngine:
             if enable:
                 comp_active = True
                 # Tool radius exists?
-                if current_tool is not None and tool_table_loaded:
+                if parser and not parser.tools_available:
+                    if not library_reported:
+                        finds.append(self._f(i+1, WARNING, "TOOL_LIBRARY_UNAVAILABLE",
+                                             "Cannot read tools.json. Tool compensation is unavailable."))
+                        library_reported = True
+                elif current_tool is not None and parser:
                     tool = tool_map.get(current_tool, {})
-                    r = self._insert_radius(tool)
+                    r = insert_radius(tool)
                     if r <= 0.0:
                         finds.append(self._f(i+1, WARNING, "TNR_NO_RADIUS",
                                              f"Tool T{current_tool:02d}: insert_radius_mm missing "
                                              "(tools.json).", token=f"T{current_tool:02d}"))
-                    elif tool.get("nose_direction") not in nose_numbers:
+                    elif tip_number(tool) is None:
                         # Only worth saying once there is a radius to
                         # compensate with -- without one nothing is offset and
                         # the tip number makes no difference either way.
@@ -297,14 +286,6 @@ class LintEngine:
     @staticmethod
     def _has_word(haystack: str, token: str) -> bool:
         return word(token).search(haystack) is not None
-
-    @staticmethod
-    def _insert_radius(tool: dict) -> float:
-        """The nose radius of one tool record, 0.0 when unusable."""
-        try:
-            return float(tool.get("insert_radius_mm", 0.0) or 0.0)
-        except (AttributeError, TypeError, ValueError):
-            return 0.0
 
     def _spindle_findings(self, parser) -> List[Diagnostic]:
         """Report the first cut or cycle in each interval without a spindle start."""

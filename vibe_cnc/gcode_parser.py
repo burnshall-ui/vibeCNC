@@ -10,7 +10,7 @@ from typing import List
 from .arc_geometry import sample_arc
 from .fanuc_blocks import Block, BlockStop, read_blocks, tool_station
 from .ir import Arc, Move, Stock, ToolChange, Toolpath
-from .tool_data import nose_direction_of, nose_offset
+from .tool_data import insert_radius, nose_direction_of, nose_offset
 
 # G-codes whose X/Z/U/W/R words are dwell times, offsets or cycle parameters
 # rather than a motion target. Reading them as a move draws a line that was
@@ -74,18 +74,21 @@ class GCodeParser:
     # where the contour actually runs.
     ARC_SAMPLE_STEPS = 24
 
-    def __init__(self, chuck_z: float = -5.0, chuck_diameter: float = None):
+    def __init__(self, chuck_z: float = -5.0, chuck_diameter: float = None, *, tools=None):
         self.chuck_z = chuck_z  # Chuck face: anything behind it is inside the chuck
         # Outside diameter of the jaws. None or <= 0 means "not configured", and
         # then every diameter counts as blocked -- the check errs towards a false
         # alarm rather than towards a missed crash.
         self.chuck_diameter = chuck_diameter if (chuck_diameter or 0) > 0 else None
-        # Load tool data once
-        try:
+        self.tools_available = True
+        if tools is None:
             from .tool_data import load_tools_json, tools_by_number
-            self.tool_items = tools_by_number(load_tools_json())
-        except Exception:
-            self.tool_items = {}
+            try:
+                tools = tools_by_number(load_tools_json(strict=True))
+            except (OSError, ValueError):
+                tools = {}
+                self.tools_available = False
+        self.tool_items = tools
         self.reset()
 
     def reset(self):
@@ -333,7 +336,7 @@ class GCodeParser:
             self._tool_changes.append(ToolChange(line_num, self.tool, (self.x, self.z)))
             # Load corner radius from cached tools
             tool_info = self.tool_items.get(self.tool, {})
-            self.tnr = float(tool_info.get('insert_radius_mm', 0.0) or 0.0)
+            self.tnr = insert_radius(tool_info)
             self.nose_direction = nose_direction_of(tool_info)
 
         # Feed is meaningful on every block, cycle definitions included.
@@ -826,8 +829,7 @@ class GCodeParser:
         # Walked with a parser of its own so the contour blocks cannot leave
         # anything behind in the real paths -- they are a shape, not moves.
         reader = GCodeParser(chuck_z=self.chuck_z,
-                             chuck_diameter=self.chuck_diameter)
-        reader.tool_items = self.tool_items
+                             chuck_diameter=self.chuck_diameter, tools=self.tool_items)
         reader.x, reader.z = self.x, self.z
         reader.mode = self.mode
         reader.comp = 'G40'          # the cycle is not the place for compensation
