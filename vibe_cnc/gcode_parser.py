@@ -929,13 +929,15 @@ class GCodeParser:
         taper = self._mm(line, 'R') or 0.0  # radius difference start to end
         lead = line.value('F')
 
-        if height is None or height <= 0.0:
+        bad_height = height is None or height <= 0.0
+        bad_first = first is None or first <= 0.0
+        if bad_height:
             self._warn(line_num, 'CYCLE_NO_DEPTH',
                        'G76 without a thread height (P) — nothing to cut', depth_word=('G76', 'P'))
-            return
-        if first is None or first <= 0.0:
+        if bad_first:
             self._warn(line_num, 'CYCLE_NO_DEPTH',
                        'G76 without a first depth of cut (Q) — nothing to cut', depth_word=('G76', 'Q'))
+        if bad_height or bad_first:
             return
         if end_x == start_x or end_z == start_z:
             self._warn(line_num, 'CYCLE_NO_PASS',
