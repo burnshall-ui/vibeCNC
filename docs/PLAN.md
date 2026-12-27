@@ -41,9 +41,16 @@ Flat, in the existing package. New files arrive with the step that needs them.
 vibe_cnc/
 ├── diagnostics.py     (A)  Diagnostic, severity
 ├── verifier.py        (A)  generate -> lint -> correct; GUI-free, takes the client as a parameter
-├── specs.py           (B)  dataclasses, TOML loader, validation naming file and key
+├── specs.py           (B)  dataclasses, TOML loader, control selection, validation naming file and key
 ├── spec_context.py    (C)  cards into prompts; keyword pre-pass
-├── ir.py              (D)  typed moves
+├── ir.py              (D)  typed moves (Toolpath) and completed parse snapshot (ProgramAnalysis)
+├── fanuc_blocks.py         FANUC block/word/stop reader and T-word/offset helpers
+├── fanuc_cycles.py         FANUC cycle pass geometry without parser state
+├── collision.py            chuck clipping in diameter space (dialect-free)
+├── compensation.py         tool nose radius offset geometry (dialect-free)
+├── lint_cycles.py          cycle-card and grooving blade checks
+├── lint_machine.py         spindle, compensation and clearance checks on executed moves
+├── playback.py             line / cycle-step / timeline indexing (GUI-free)
 └── ... everything that exists stays
 specs/fanuc_0i_tf/
 ├── dialect.toml       (B)  system A; G and M codes with a short text (feeds autocomplete)
@@ -350,10 +357,27 @@ These are offline comparisons. Recovery after a malformed call, cycle
 expansion and machine-specific turret clearance remain unverified on
 the Takisawa. Human review is still required before machine use.
 
+### Dialect boundary prepared for future controls (2026-12-27)
+
+- `ProgramAnalysis` in `ir.py` captures one completed parse (`Toolpath`,
+  blocks, modal state, stops, warnings, collisions, program end, chuck and
+  tool snapshot). The plotter, playback, main window and lint modules read
+  that snapshot instead of reaching into `GCodeParser` internals; arc
+  clearance samples arcs directly through `arc_geometry.sample_arc`.
+- `specs.py` resolves a control spec folder through `machine.control`
+  (defaulting to `fanuc_0i_tf`) and rejects unknown or invalid names.
+  The main window, `LintEngine`, `GCodeCompleter`, `analysis_prompt.py`
+  and both evals receive the loaded `Specs` rather than hardcoding FANUC
+  manual citations or loading dialect tables at import time.
+- Remaining FANUC-specific assumptions (`readout.py`, shop rules in
+  `lint_engine.py`, `verifier.py`'s delete guard, and `T`-word formatting
+  in `tool_model.py`) stay concrete until a second controller is chosen.
+
 ### Later
 
 | Topic | When |
 |---|---|
+| Second controller (dialect frontend + specs) | when a second control is selected; add its `specs/<control>/` folder and parser frontend against `ProgramAnalysis`/`Toolpath`, and generalize `readout.py`, `lint_engine.py`, `verifier.py` and `T`-word formatting only then |
 | Tool calling | when the evals show the pre-pass is not enough |
 | Generate tasks of their own | the eval's parts must differ from the card examples |
 | G75 with Z travel and Q0 | lint-clean today; the manual does not say what the control does |
@@ -363,7 +387,9 @@ the Takisawa. Human review is still required before machine use.
 
 ## Cut from the original plan, and why
 
-- Multi-controller layout, `DialectParser` base, Sinumerik: one control today.
+- Speculative `DialectParser` base class and Sinumerik support: one control
+  today; geometry, `ProgramAnalysis` and spec loading stay clean so a second
+  control can plug in once chosen.
 - YAML and pydantic: neither is in the standard library; the GUI-free suite
   runs without dependencies.
 - `src/` and pytest: no gain over the existing package and unittest.
