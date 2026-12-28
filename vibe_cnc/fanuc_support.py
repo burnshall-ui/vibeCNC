@@ -15,7 +15,7 @@ import re
 from .fanuc_blocks import Block
 from .fanuc_corners import corner_words, is_cut
 from .fanuc_macros import FANUC_MACROS
-from .fanuc_modal import compensation_after
+from .fanuc_modal import DRILLING, compensation_after, motion_after
 from .ir import SimulationLimit
 
 
@@ -24,7 +24,7 @@ from .ir import SimulationLimit
 SIMULATED = frozenset(
     {"0", "1", "2", "3", "4", "18", "21", "28", "30", "32", "40", "41", "42", "50",
      "54", "55", "56", "57", "58", "59", "65", "70", "71", "72", "73", "74", "75", "76",
-     "83", "90", "92", "94", "96", "97", "98", "99"})
+     "83", "84", "90", "92", "94", "96", "97", "98", "99"})
 
 # Safe to read past: they move nothing and shift no coordinates. Most switch
 # something off, or change how the control follows the path, not where it is.
@@ -33,7 +33,7 @@ NO_EFFECT = frozenset(
      "49", "49.1", "50.1", "50.2", "250", "50.4", "50.5", "50.6", "61", "62", "63", "64",
      "67", "69", "69.1", "80", "91.1", "96.1", "96.2", "96.3", "96.4"})
 
-_DRILLING = "of the drilling and tapping cycles only G83 is simulated"
+_DRILLING = "of the drilling and tapping cycles only G83 and G84 are simulated"
 _POLAR = "polar coordinate interpolation is not simulated"
 _CYLINDER = "cylindrical interpolation is not simulated"
 _PLANE = "only the X/Z plane is supported"
@@ -68,7 +68,7 @@ UNSUPPORTED = {
     "66": _MODAL_CALL, "66.1": _MODAL_CALL,
     "68.1": "coordinate system rotation is not simulated",
     "81.1": "oscillation is not simulated",
-    **dict.fromkeys(("81", "82", "83.1", "83.5", "83.6", "84", "84.2", "85",
+    **dict.fromkeys(("81", "82", "83.1", "83.5", "83.6", "84.2", "85",
                      "87", "87.5", "87.6", "88", "89"), _DRILLING),
 }
 
@@ -162,6 +162,11 @@ def simulation_limit(block: Block, stop_before: int, mode: str,
     found += [(call, "macro and subprogram bodies are not simulated")
               for call in FANUC_MACROS.calls_in(block)]
     found += [(comma, _COMMA) for comma in stray_commas(block)]
+    cycle = next((g for g in block.g_codes if g in DRILLING), None)
+    if cycle and motion_after(block, ""):
+        # The control drops the cycle and keeps the words: Z is a move then.
+        found.append((f"G{cycle}", f"{motion_after(block, '')} in the same block cancels it (4.4.1), "
+                                   "and its Z becomes a plain move"))
     corner = _corner_limit(block, mode, comp)
     if corner:
         found.append(corner)

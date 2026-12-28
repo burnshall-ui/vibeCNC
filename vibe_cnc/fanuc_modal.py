@@ -7,6 +7,8 @@ from .ir import Point
 
 BOX_MODES = ('G90', 'G92', 'G94')
 _MOTION = frozenset({0, 1, 2, 3, 32, 90, 92, 94})
+# The cycles of the drilling group that are simulated.
+DRILLING = frozenset({83, 84})
 
 
 def motion_after(block: Block, mode: str) -> str:
@@ -47,8 +49,8 @@ class ModalState:
         """One-shot calls leave group 01 in force."""
         if g in _MOTION or g == 80:
             self.drill = None
-        elif g == 83:
-            self.drill = 'G83'
+        elif g in DRILLING:
+            self.drill = f'G{g}'
         if g in (0, 1, 2, 3, 32):
             self.mode = f'G{g:02d}'
         elif g in (90, 92, 94):
@@ -71,10 +73,11 @@ class ModalState:
 
     def motion_for(self, block: Block) -> str:
         """What the X and Z of this block mean before its own motion code:
-        G83 while drilling, else the motion mode."""
-        codes = [g for g in block.g_codes if g in _MOTION or g in (80, 83)]
-        drills = codes[-1] == 83 if codes else self.drill is not None
-        return 'G83' if drills else self.mode
+        the cycle while drilling or tapping, else the motion mode."""
+        codes = [g for g in block.g_codes if g in _MOTION or g == 80 or g in DRILLING]
+        if not codes:
+            return self.drill or self.mode
+        return f'G{codes[-1]}' if codes[-1] in DRILLING else self.mode
 
     def apply_auxiliary(self, line: Block, tool_format) -> bool:
         """Apply F/S/M/T and report an explicit tool call, even a repeated one."""

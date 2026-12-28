@@ -8,6 +8,7 @@
 import json
 import math
 import os
+import re
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS_JSON = os.path.join(HERE, "tools", "tools.json")
@@ -187,6 +188,20 @@ def blade_width(tool):
     except (TypeError, ValueError):
         return None
     return width if math.isfinite(width) and width > 0 else None
+
+
+_THREAD = re.compile(r"(?<![A-Z0-9])M(\d+(?:\.\d+)?)\s*[Xx]\s*(\d+(?:\.\d+)?)")
+
+
+def tap_thread(tool):
+    """(diameter, pitch) in mm of a tap or thread former, from the M10x1 in
+    its name, or None. Only type thread_form: a turning tool cuts any pitch."""
+    if not tool or str(tool.get("type") or "").lower() != "thread_form":
+        return None
+    match = _THREAD.search(str(tool.get("name") or ""))
+    if match is None or not float(match[1]) or not float(match[2]):
+        return None
+    return float(match[1]), float(match[2])
 
 
 def nose_offset(direction: int, radius: float) -> tuple:

@@ -4,6 +4,7 @@ import matplotlib.patches as patches
 from matplotlib.transforms import Affine2D
 
 from .stock_model import body_for
+from .tool_data import tap_thread
 from .tool_shape import (
     blade_outline, drill_outline, thread_outline, threading_tool,
     turning_outline, turning_tool,
@@ -54,6 +55,10 @@ def _patches(record, accent):
         outline = turning_outline(shape)
     elif thread := threading_tool(record):
         outline = thread_outline(thread)
+    elif tap := tap_thread(record):
+        yield patches.Polygon(_plotted(drill_outline(tap[0])), closed=True, facecolor=DRILL_FILL,
+                              edgecolor=accent, linewidth=1.3, joinstyle='round', zorder=8, gid='tap')
+        return
     else:
         body = body_for(record)
         if body.kind == 'drill':

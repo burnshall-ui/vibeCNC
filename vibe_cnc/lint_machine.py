@@ -6,7 +6,7 @@ from .arc_geometry import sample_arc
 from .diagnostics import ERROR, WARNING, Diagnostic
 from .fanuc_corners import OWN_WORDS
 from .ir import Arc
-from .tool_data import insert_radius, tip_number
+from .tool_data import insert_radius, tap_thread, tip_number
 
 
 def spindle_findings(analysis) -> List[Diagnostic]:
@@ -15,7 +15,14 @@ def spindle_findings(analysis) -> List[Diagnostic]:
     # spindle held. The M-code that starts one is the machine builder's.
     cuts = {move.line for move in analysis.toolpath.moves if move.purpose != "rapid"}
     driven = {move.line for move in analysis.toolpath.moves
-              if move.purpose == "cut" and move.start[0] and analysis.modal[move.line].get("drill")}
+              if move.purpose != "rapid" and move.start[0] and analysis.modal[move.line].get("drill")}
+    # M29 S... hands the spindle to the tapping cycle: no M03 before it.
+    rigid = False
+    for block in analysis.blocks:
+        state = analysis.modal.get(block.line)
+        rigid = 29 in block.m_codes or rigid and bool(state) and 80 not in block.g_codes
+        if rigid and state and state.get("drill") == "G84":
+            driven.add(block.line)
     found = []
     reported = False
     for line, state in analysis.modal.items():
@@ -122,7 +129,7 @@ def compensation_findings(analysis, snippet):
 
 
 def drilling_findings(analysis) -> List[Diagnostic]:
-    """Point R of a G83 inside the material: the drill gets there at rapid.
+    """Point R of a G83 or G84 inside the material: the tool gets there at rapid.
 
     The front of the material at the hole is the face, STOCK or Z0, or
     further in where the program has cut across the hole or drilled it."""
@@ -131,7 +138,7 @@ def drilling_findings(analysis) -> List[Diagnostic]:
     found, ends, before = [], [], None
     for move in path.moves:
         x, z = move.start
-        if (move.purpose == "cut" and before is not None and before.purpose == "rapid"
+        if (move.purpose != "rapid" and before is not None and before.purpose == "rapid"
                 and before.line == move.line and analysis.modal[move.line].get("drill")
                 and move.end[1] < z):
             front = min([face] + [cut_z for cut_x, cut_z in ends if cut_x <= x + 1e-6])
@@ -139,13 +146,50 @@ def drilling_findings(analysis) -> List[Diagnostic]:
                 assumed = "" if path.stock else " (no STOCK comment, so the face is taken at Z0)"
                 found.append(Diagnostic(
                     move.line, ERROR, "DRILL_R_IN_MATERIAL",
-                    f"G83: point R is at Z{z:g}, behind the material's front at Z{front:g}{assumed}. The "
-                    "drill gets there at rapid.",
+                    f"{analysis.modal[move.line]['drill']}: point R is at Z{z:g}, behind the material's front "
+                    f"at Z{front:g}{assumed}. The tool gets there at rapid.",
                     hint="R is the way from the start level to point R. Shorten it so that point R "
                          "stays in front of the material."))
         if move.purpose != "rapid":
             ends.append(move.end)
         before = move
+    return found
+
+
+def tapping_findings(analysis) -> List[Diagnostic]:
+    """What breaks a tap: a feed that is not its pitch, and G96.
+
+    Under G99 F is the lead, under G98 F over the speed is (B-64604EN-1/01,
+    4.4.1). At constant surface speed rigid tapping stops with an alarm, and on
+    the centre line the spindle runs at its limit. The pitch is read from the
+    tool's name, M10x1. A pair of tool and feed is reported once."""
+    found, told = [], set()
+    for line in dict.fromkeys(m.line for m in analysis.toolpath.moves if m.purpose == "thread"):
+        state = analysis.modal[line]
+        if state.get("drill") != "G84":
+            continue
+        if state["css"] == "G96" and "G96" not in told:
+            told.add("G96")
+            found.append(Diagnostic(
+                line, ERROR, "TAP_SPEED_MODE",
+                "G84 with G96 in force: rigid tapping stops with alarm PS0200, and the speed on the centre "
+                "line would be the highest allowed.",
+                token="G96", hint="Give the speed with G97 S... before the tapping cycle.", related_code="G84"))
+        tap = tap_thread(analysis.tool_items.get(state["tool"]))
+        feed, speed = state["f"], state["s"]
+        per_minute = state["feed_mode"] == "G98"
+        key = state["tool"], feed, speed if per_minute else None
+        if tap is None or key in told or (per_minute and speed <= 0):
+            continue
+        told.add(key)
+        lead = feed / speed if per_minute else feed
+        if abs(lead - tap[1]) > 1e-3:
+            wanted = f"F{tap[1] * speed:g} at S{speed:g}" if per_minute else f"F{tap[1]:g}"
+            found.append(Diagnostic(
+                line, ERROR, "TAP_LEAD",
+                f"G84: the feed gives a lead of {lead:.4g} mm, but T{state['tool']:02d} is a tap "
+                f"M{tap[0]:g}x{tap[1]:g}. The tap breaks or tears the thread.",
+                token=f"F{feed:g}", hint=f"Write {wanted}.", related_code="G84"))
     return found
 
 

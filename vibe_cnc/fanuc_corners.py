@@ -25,7 +25,7 @@ from .ir import Arc, Move, Point
 
 _WORDS = re.compile(r"(?<![A-Z])(,?)\s*([ACIKR])\s*([-+]?\s*(?:\d+\.?\d*|\.\d+))", re.IGNORECASE)
 # Blocks whose words mean something else even while G01 is in force.
-OWN_WORDS = frozenset({4, 10, 22, 26, 28, 30, 50, 65, 70, 71, 72, 73, 74, 75, 76, 83})
+OWN_WORDS = frozenset({4, 10, 22, 26, 28, 30, 50, 65, 70, 71, 72, 73, 74, 75, 76, 83, 84})
 # What may stand between the two moves: a dwell, and modes that move nothing.
 _BETWEEN = frozenset({4, 96, 97, 98, 99})
 # The control ignores a corner between lines closer together than this (4.8).

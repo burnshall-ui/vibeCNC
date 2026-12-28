@@ -19,7 +19,7 @@ from .fanuc_drilling import DrillCycle
 from .fanuc_cycles import (PATTERN_PASS_LIMIT, ROUGHING_PASS_LIMIT, box_corners,
                            pattern_passes, roughing_levels, roughing_pass)
 from .fanuc_tools import FANUC_TOOLS
-from .fanuc_modal import BOX_MODES, ModalState, motion_after
+from .fanuc_modal import BOX_MODES, DRILLING, ModalState, motion_after
 from .ir import Arc, BlockStop, Move, ProgramAnalysis, ProgramEnd, SimulationLimit, ToolChange, Toolpath
 from .tool_data import insert_radius, load_parser_tools, nose_direction_of, nose_offset
 
@@ -284,8 +284,10 @@ class GCodeParser:
                     mode = self.mode
                     for row in rows or ():
                         limit = simulation_limit(self.blocks[row - 1], line_num, mode, self.comp)
-                        if limit is None and 83 in self.blocks[row - 1].g_codes:
-                            limit = SimulationLimit(row, line_num, "G83", "a contour cannot hold a drilling cycle")
+                        drill = DRILLING.intersection(self.blocks[row - 1].g_codes)
+                        if limit is None and drill:
+                            limit = SimulationLimit(row, line_num, f"G{min(drill)}",
+                                                    "a contour cannot hold a drilling cycle")
                         if limit is not None:
                             return limit
                         mode = motion_after(self.blocks[row - 1], mode)
@@ -328,7 +330,7 @@ class GCodeParser:
         if self.state.drill:
             if self._drill.drills(line):
                 self.cycle_lines.add(line_num)
-                moves, x = self._drill.moves(line, (self.x, self.z), self._warn)
+                moves, x = self._drill.moves(self.state.drill, line, (self.x, self.z), self._warn)
                 for kind, a, b in moves:
                     self._record_move(kind, a, b, line_num)
                 self.x = x

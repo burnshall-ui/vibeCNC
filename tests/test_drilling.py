@@ -190,5 +190,79 @@ class ElsewhereTests(unittest.TestCase):
                                   if f.rule.startswith("RETRACT")], rules)
 
 
+
+TAP = {30: {"t": 30, "name": "Thread Former M10x1", "type": "thread_form"}}
+
+
+class TappingTests(unittest.TestCase):
+    """G84, after B-64604EN-1/01, 4.3.2 and 4.4.1."""
+
+    HEAD = "G99 G97 S300 M03\nT3030\n" + START
+
+    def found(self, body, head=None):
+        parser = GCodeParser(tools=TAP)
+        source = (self.HEAD if head is None else head) + body
+        parser.parse(source)
+        engine = LintEngine(SimpleNamespace(data={"policies": {}}))
+        return [(f.rule, f.hint) for f in engine.run_all(source, parsed=parser)
+                if f.rule.startswith(("TAP", "SPINDLE", "SIMULATION", "DRILL"))]
+
+    def test_it_feeds_in_and_out_again(self):
+        # Out to point R at feed with the spindle reversed, then at rapid.
+        self.assertEqual(levels(START + "G84 Z-20. R-2. F1.", 2),
+                         [("rapid", 3), ("thread", -20), ("thread", 3), ("rapid", 5)])
+        self.assertEqual(levels(START + "G84 Z-20. R-2. Q10000 F1.", 2),
+                         [("rapid", 3), ("thread", -7), ("thread", -17), ("thread", -20), ("thread", 3), ("rapid", 5)])
+
+    def test_it_stays_in_force_like_g83(self):
+        a = analyze("G00 X20. Z5.\nG84 Z-9. R-3. F1.\nX40.\nG80\nX50.")
+        self.assertEqual([m.end for m in a.toolpath.moves if m.line == 3], [(40, 5), (40, 2), (40, -9), (40, 2), (40, 5)])
+        self.assertEqual([m.purpose for m in a.toolpath.moves if m.line == 5], ["rapid"])
+        self.assertEqual(codes(START + "G84 Z-9. R-3.\nZ50."), [(3, "DRILL_STILL_ON")])
+
+    def test_the_feed_must_be_the_pitch(self):
+        self.assertEqual(self.found("G84 Z-20. R-2. F1.\nG80"), [])
+        self.assertEqual(self.found("G84 Z-20. R-2. F1.5\nG80"), [("TAP_LEAD", "Write F1.")])
+        # Feed per minute: 1 mm at 300 turns is 300 mm.
+        self.assertEqual(self.found("G98\nG84 Z-20. R-2. F300\nG80"), [])
+        self.assertEqual(self.found("G98\nG84 Z-20. R-2. F1.\nG80"), [("TAP_LEAD", "Write F300 at S300.")])
+        # A second hole with the same mistake is not a second finding.
+        self.assertEqual(len(self.found("G84 Z-20. R-2. F1.5\nX20.\nX30.\nG80")), 1)
+
+    def test_not_at_constant_surface_speed(self):
+        head = self.HEAD.replace("G97 S300", "G96 S100")
+        self.assertEqual([rule for rule, _hint in self.found("G84 Z-20. R-2. F1.\nG80", head)], ["TAP_SPEED_MODE"])
+
+    def test_m29_takes_the_place_of_m03(self):
+        off = self.HEAD.replace(" M03", "")
+        self.assertEqual([rule for rule, _hint in self.found("G84 Z-20. R-2. F1.\nG80", off)], ["SPINDLE_NOT_STARTED"])
+        self.assertEqual(self.found("M29 S300\nG84 Z-20. R-2. F1.\nG80", off), [])
+        # Not for what comes after the cycle.
+        after = "M29 S300\nG84 Z-20. R-2. F1.\nG80\nG01 Z4. F0.1"
+        self.assertEqual([rule for rule, _hint in self.found(after, off)], ["SPINDLE_NOT_STARTED"])
+
+    def test_a_motion_code_in_the_same_block_stops_the_simulation(self):
+        # The control drops the cycle and keeps the Z (4.4.1).
+        for code in ("G00 G84 Z-20. R-2. F1.", "G83 G01 Z-20. R-2. F1."):
+            with self.subTest(code):
+                a = analyze(START + code)
+                self.assertEqual((a.limit.line, len(a.toolpath.moves)), (2, 1))
+                self.assertIn("cancels it", a.limit.reason)
+
+    def test_elsewhere(self):
+        from vibe_cnc.verifier import dropped
+        self.assertEqual(dropped("G84 Z-9. R-3. F1.\nG80", "G01 Z-9.", True), ("G84",))
+        with self.assertRaisesRegex(ValueError, "G84"):
+            prepare_camotics("G84 Z-9. R-3. F1.")
+
+    def test_the_thread_is_read_from_the_name(self):
+        from vibe_cnc.tool_data import tap_thread
+        for name, thread in (("Thread Former M10x1", (10, 1)), ("Tap M8 X 1.25 HSS", (8, 1.25)), ("M12x1.75", (12, 1.75)),
+                             ("Tap M10", None), ("CM10x1", None), ("", None)):
+            self.assertEqual(tap_thread({"type": "thread_form", "name": name}), thread, name)
+        self.assertIsNone(tap_thread({"type": "thread_ext", "name": "M10x1"}))
+        self.assertIsNone(tap_thread(None))
+
+
 if __name__ == "__main__":
     unittest.main()

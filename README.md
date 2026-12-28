@@ -29,7 +29,7 @@ system A), with a rule-based checker and optional AI review and generation.
 - **Position display and timeline** showing X and Z, active tool, spindle
   speed, feed and modal codes. Seek within a cycle or play at 0.5×, 1×, 2×
   or 5× speed.
-- **FANUC cycles** G70–G76, G83, G90, G92 and G94, plus G32 threading,
+- **FANUC cycles** G70–G76, G83, G84, G90, G92 and G94, plus G32 threading,
   G41/G42 tool nose radius compensation, and chamfers and roundings
   written as `,C` and `,R`.
 - **Local lint** for header codes, units, work offset, spindle limits,
@@ -235,7 +235,7 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
 - Simulation supports metric X/Z geometry. It stops before the first
   executed block it cannot follow: every G-code that is neither simulated
   nor known to leave the path alone, such as `G20`, `G53`, `G68`,
-  tapping and side drilling (`G84`–`G89`), calls (`G65`, `M98`, `M198`), macro variables
+  boring and side drilling (`G85`–`G89`), calls (`G65`, `M98`, `M198`), macro variables
   and statements (`#100`, `IF`, `GOTO`) and lines given by their angle (`,A45.`).
   Unknown M-codes belong to the machine builder and stop nothing.
   A limit inside a referenced contour stops the entire cycle before its
@@ -247,11 +247,12 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
 - Where the tool stands before the first `G00` that places both X and Z is not known, nor
   after `G28` or `G30`. No path is drawn from there: the tool appears where the program
   sends it. The way to that point is not checked.
-- `G83` drills with R counted from the start level, as G-code system A does. The
+- `G83` and `G84` work with R counted from the start level, as G-code system A does. The
   pecks are drawn one after the other: how far the control backs off between
   them is set by machine parameters. Holes beside the centre line are drawn as a path
   and leave the displayed stock unchanged, and the C axis does not show.
-  CAMotics gets no preview of a program with `G83`.
+  A tap's pitch and size are read from its name, such as `M10x1`, for tools of
+  type `thread_form`. CAMotics gets no preview of a program with these cycles.
 - Chamfers and roundings at the end of a `G01` move are simulated: `,C1.` and
   `,R2.` between any two straight moves, and `I`, `K` or `R` without the comma
   between a move along X and one along Z. Their sign must match the next

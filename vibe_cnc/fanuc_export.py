@@ -5,7 +5,7 @@ import re
 from .camotics_bridge import CamoticsPreview
 from .fanuc_blocks import read_blocks
 from .fanuc_corners import corner_words
-from .fanuc_modal import motion_after
+from .fanuc_modal import DRILLING, motion_after
 from .gcode_text import COMMENT_SPANS
 
 
@@ -25,8 +25,9 @@ def prepare_camotics(source: str) -> CamoticsPreview:
         if corner:
             raise ValueError(f"Line {block.line}: CAMotics would read past {corner[0]} and cut a sharp corner.")
         mode = motion_after(block, mode)
-        if 83 in block.g_codes:
-            raise ValueError(f"Line {block.line}: CAMotics takes R and Q of a G83 for something else.")
+        cycle = next((g for g in block.g_codes if g in DRILLING), None)
+        if cycle:
+            raise ValueError(f"Line {block.line}: CAMotics takes R and Q of a G{cycle} for something else.")
         if 50 not in block.g_codes and 96 not in block.g_codes:
             output.append(original)
             continue
