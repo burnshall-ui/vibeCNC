@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from vibe_cnc import macro_data, macro_model
 
@@ -45,6 +45,30 @@ class MacroModelTests(unittest.TestCase):
         dialog = MacroEditorDialog(self.model, macro_nr)
         self.addCleanup(dialog.deleteLater)
         return dialog
+
+    def test_a_library_that_cannot_be_read_is_never_written_over(self):
+        # One missing comma, and saving a new macro left it the only one.
+        path = macro_data.MACROS_JSON
+        existing, new = self._dialog(9004), self._dialog()
+        new.nr_input.setValue(77)
+        new.name_input.setText("NEW")
+        for broken in ('{"macro_table": [{"a": 1 "b": 2}]}', '{"macro_table": {}}', "[]", ""):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(broken)
+            with self.subTest(broken=broken), \
+                    patch("vibe_cnc.dialogs.macro_editor.QMessageBox.critical") as told, \
+                    patch("vibe_cnc.dialogs.macro_editor.QMessageBox.question") as asked:
+                asked.return_value = QMessageBox.StandardButton.Yes
+                new.save_macro()
+                existing.save_macro()
+                existing.delete_macro()
+                self.assertEqual(told.call_count, 3)
+                self.assertIn("nothing was saved", told.call_args.args[2])
+                with open(path, encoding="utf-8") as handle:
+                    self.assertEqual(handle.read(), broken)
+        os.remove(path)         # nothing to lose: the first macro starts a library
+        new.save_macro()
+        self.assertEqual(len(macro_data.load_macros_json()["macro_table"]), 1)
 
     def test_unknown_call_cannot_be_inserted_or_silently_saved_as_default(self):
         record = {"nr": 42, "name": "Custom", "call_type": "UNKNOWN"}

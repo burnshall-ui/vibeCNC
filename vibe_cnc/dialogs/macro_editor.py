@@ -5,7 +5,11 @@ from PyQt6.QtWidgets import (
     QLineEdit, QTextEdit, QPushButton, QSpinBox, QComboBox, QMessageBox
 )
 
-from vibe_cnc.macro_data import load_macros_json, parse_macro_number, save_macros_json
+from vibe_cnc.macro_data import macros_json_to_edit, parse_macro_number, save_macros_json
+
+
+MACROS_UNREADABLE = ("tools/macros.json cannot be read, so nothing was saved. Saving now would "
+                     "replace the whole library.\n\nRepair the file first:\n{}")
 
 
 class MacroEditorDialog(QDialog):
@@ -126,7 +130,7 @@ class MacroEditorDialog(QDialog):
         }
 
         try:
-            payload = load_macros_json()
+            payload = macros_json_to_edit()
             macro_table = payload.get("macro_table", [])
 
             # A number that is already taken must never be written over. The
@@ -149,6 +153,8 @@ class MacroEditorDialog(QDialog):
 
             self.accept()
 
+        except ValueError as e:
+            QMessageBox.critical(self, "Error", MACROS_UNREADABLE.format(e))
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Save failed:\n{e}")
 
@@ -166,7 +172,7 @@ class MacroEditorDialog(QDialog):
             return
 
         try:
-            payload = load_macros_json()
+            payload = macros_json_to_edit()
             payload["macro_table"] = [m for m in payload.get("macro_table", [])
                                       if parse_macro_number(m.get("nr")) != self.macro_nr]
             save_macros_json(payload)
@@ -174,5 +180,7 @@ class MacroEditorDialog(QDialog):
 
             self.accept()
 
+        except ValueError as e:
+            QMessageBox.critical(self, "Error", MACROS_UNREADABLE.format(e))
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Delete failed:\n{e}")

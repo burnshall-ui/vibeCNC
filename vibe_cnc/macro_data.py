@@ -19,12 +19,28 @@ MACROS_JSON = os.path.join(HERE, "tools", "macros.json")
 CALL_TYPES = DEFAULT_PROFILE.macros.call_types
 
 
-def load_macros_json() -> dict:
-    """The macro library as stored. An unreadable file yields an empty table."""
+def load_macros_json(*, strict=False) -> dict:
+    """The macro library as stored. An unreadable file yields an empty table unless strict."""
     try:
         with open(MACROS_JSON, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except Exception:
+            data = json.load(handle)
+        rows = data.get("macro_table") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid macro table")
+        return data
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {"macro_table": []}
+
+
+def macros_json_to_edit() -> dict:
+    """The library to change and save back. An unreadable file raises: saving
+    what was read of it, nothing, would wipe every macro in it. A missing one
+    has nothing to lose and starts empty."""
+    try:
+        return load_macros_json(strict=True)
+    except FileNotFoundError:
         return {"macro_table": []}
 
 

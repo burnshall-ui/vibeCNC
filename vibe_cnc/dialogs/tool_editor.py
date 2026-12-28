@@ -9,12 +9,16 @@ from PyQt6.QtWidgets import (
 from vibe_cnc.tool_data import (
     NOSE_DIRECTION_LABELS,
     parse_tool_number,
-    load_tools_json,
     save_tools_json,
+    tools_json_to_edit,
 )
 
 # Get the base directory (parent of vibe_cnc/dialogs)
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+TOOLS_UNREADABLE = ("tools/tools.json cannot be read, so nothing was saved. Saving now would "
+                    "replace the whole library.\n\nRepair the file first:\n{}")
 
 
 class ToolEditorDialog(QDialog):
@@ -235,7 +239,7 @@ class ToolEditorDialog(QDialog):
 
         # Load JSON
         try:
-            j = load_tools_json()
+            j = tools_json_to_edit()
 
             tool_table = j.get("tool_table", [])
 
@@ -261,6 +265,8 @@ class ToolEditorDialog(QDialog):
 
             self.accept()
 
+        except ValueError as e:
+            QMessageBox.critical(self, "Error", TOOLS_UNREADABLE.format(e))
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Save failed:\n{e}")
 
@@ -278,7 +284,7 @@ class ToolEditorDialog(QDialog):
             return
 
         try:
-            j = load_tools_json()
+            j = tools_json_to_edit()
 
             tool_table = j.get("tool_table", [])
             tool_table = [item for item in tool_table
@@ -290,5 +296,7 @@ class ToolEditorDialog(QDialog):
 
             self.accept()
 
+        except ValueError as e:
+            QMessageBox.critical(self, "Error", TOOLS_UNREADABLE.format(e))
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Delete failed:\n{e}")

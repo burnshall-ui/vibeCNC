@@ -28,6 +28,16 @@ def load_tools_json(*, strict=False) -> dict:
         return {"tool_table": []}
 
 
+def tools_json_to_edit() -> dict:
+    """The library to change and save back. An unreadable file raises: saving
+    what was read of it, nothing, would wipe every tool in it. A missing one
+    has nothing to lose and starts empty."""
+    try:
+        return load_tools_json(strict=True)
+    except FileNotFoundError:
+        return {"tool_table": []}
+
+
 def save_tools_json(payload: dict) -> None:
     """Writes the tool library back. The only place that writes it."""
     os.makedirs(os.path.dirname(TOOLS_JSON), exist_ok=True)

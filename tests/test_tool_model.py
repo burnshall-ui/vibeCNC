@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from vibe_cnc import tool_data, tool_model
 
@@ -125,6 +125,30 @@ class ToolEditorIntegrationTests(unittest.TestCase):
         dialog = ToolEditorDialog(self.model, tool_num)
         self.addCleanup(dialog.deleteLater)
         return dialog
+
+    def test_a_library_that_cannot_be_read_is_never_written_over(self):
+        # One missing comma, and saving a new tool left it the only one.
+        path = tool_data.TOOLS_JSON
+        existing, new = self._dialog(1), self._dialog()
+        new.t_input.setValue(77)
+        new.name_input.setText("NEW")
+        for broken in ('{"tool_table": [{"a": 1 "b": 2}]}', '{"tool_table": {}}', "[]", ""):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(broken)
+            with self.subTest(broken=broken), \
+                    patch("vibe_cnc.dialogs.tool_editor.QMessageBox.critical") as told, \
+                    patch("vibe_cnc.dialogs.tool_editor.QMessageBox.question") as asked:
+                asked.return_value = QMessageBox.StandardButton.Yes
+                new.save_tool()
+                existing.save_tool()
+                existing.delete_tool()
+                self.assertEqual(told.call_count, 3)
+                self.assertIn("nothing was saved", told.call_args.args[2])
+                with open(path, encoding="utf-8") as handle:
+                    self.assertEqual(handle.read(), broken)
+        os.remove(path)         # nothing to lose: the first tool starts a library
+        new.save_tool()
+        self.assertEqual(len(tool_data.load_tools_json()["tool_table"]), 1)
 
     def test_offset_round_trips_independently_of_the_station(self):
         tool_data.save_tools_json({"tool_table": [{"t": "05", "name": "Drill"}]})
