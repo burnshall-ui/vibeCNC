@@ -1,5 +1,6 @@
 from typing import List
 
+from .chuck import Chuck
 from .diagnostics import ERROR, Diagnostic
 from .ir import Move, ProgramAnalysis
 from .controls import Control, load_control
@@ -12,14 +13,9 @@ def is_snippet(code: str, *, control: Control | None = None) -> bool:
 
 
 class LintEngine:
-    def __init__(self, cfg, *, control: Control | None = None, specs=None):
+    def __init__(self, cfg, *, control: Control | None = None, specs=None, chuck=None):
         p = cfg.data.get("policies", {})
-        # Where the chuck is, as the plot has it. Without a configured face
-        # there are no collision findings: a guessed chuck would report moves
-        # that are fine, and the app's own config always names one.
-        machine = cfg.data.get("machine") or {}
-        self.chuck_z = machine.get("chuck_z_limit")
-        self.chuck_diameter = machine.get("chuck_diameter")
+        self.chuck = chuck if chuck is not None else Chuck.from_config(cfg)
         # What the cycles take, from specs/. A broken card raises here and
         # names its file and key: linting with half the rules would look clean.
         self.control = control if control is not None else load_control(cfg)
@@ -47,7 +43,7 @@ class LintEngine:
                                         limit.message, token=limit.word,
                                         hint="Stock and collision checks cover only earlier moves. "
                                              "Review the unsupported operation manually."))
-            if self.chuck_z is not None:
+            if self.chuck.face is not None:
                 finds.extend(self._collisions(analysis))
             finds.extend(self.rules.clearance_findings(analysis, snippet))
         else:
@@ -87,8 +83,6 @@ class LintEngine:
         """
         parser = None
         try:
-            z = float(self.chuck_z) if self.chuck_z is not None else -5.0
-            diameter = self.chuck_diameter if (self.chuck_diameter or 0) > 0 else None
             existing = tools = tools_available = None
             if isinstance(parsed, ProgramAnalysis):
                 if parsed.control_id == self.control.id:
@@ -97,20 +91,21 @@ class LintEngine:
             elif isinstance(parsed, self.control.parser_type):
                 existing = parsed.analysis if parsed.source is not None else None
                 tools, tools_available = parsed.tool_items, parsed.tools_available
-            if (existing is not None and existing.control_id == self.control.id
-                    and existing.source == code
-                    and existing.chuck_z == z and existing.chuck_diameter == diameter):
-                return existing, existing.blocks, None
-            parser = self.control.new_parser(z, diameter, tools=tools,
-                                             tools_available=tools_available)
-            analysis = parser.analyze(code)
+            if existing is not None and existing.matches(code, self.control.id, self.chuck):
+                analysis = existing
+            else:
+                parser = self.control.new_parser(self.chuck.face, self.chuck.diameter,
+                                                 tools=tools, tools_available=tools_available)
+                analysis = parser.analyze(code)
         except Exception as e:
             # Linting must never fail because the parser choked on something,
             # but the caller has to say that it did.
             # Source checks can still read blocks collected before geometry
             # failed. Never call a failing word reader a second time.
             failure = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-            return None, parser.blocks if parser else (), failure
+            return None, getattr(parser, "blocks", ()), failure
+        if analysis.parse_error:
+            return None, analysis.blocks, analysis.parse_error
         return analysis, analysis.blocks, None
 
     def _collisions(self, analysis) -> List[Diagnostic]:

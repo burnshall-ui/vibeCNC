@@ -12,6 +12,8 @@ def hits_chuck(x1, z1, x2, z2, chuck_z, chuck_diameter) -> bool:
     catches the case the old endpoint test could not: a move that crosses
     the chuck while both of its endpoints sit outside.
     """
+    if chuck_z is None:
+        return False
     lo, hi = 0.0, 1.0
     lo, hi = _clip_below(lo, hi, z1, z2 - z1, chuck_z)
     if chuck_diameter is not None:
@@ -45,6 +47,8 @@ def first_collision_span(points, chuck_z, chuck_diameter):
     the part of the arc that actually offends. Start and end coincide on a
     full circle, so the chord would have been a single point.
     """
+    if chuck_z is None:
+        return None
     previous = None
     for point in points:
         if previous is not None and hits_chuck(*previous, *point, chuck_z, chuck_diameter):

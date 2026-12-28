@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QCheckBox, QLineEdit, QSpinBox, QMessageBox, QFileDialog
 )
 
+from vibe_cnc.chuck import Chuck
 from vibe_cnc.ai_client import (
     AIClient, BACKENDS, DEFAULT_CLAUDE_MODEL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENAI_BASE_URL,
     NOT_A_VARIABLE_NAME, backend_of, is_variable_name,
@@ -35,21 +36,27 @@ class SettingsDialog(QDialog):
         machine_layout = QFormLayout(machine_tab)
 
         self.chuck_z_input = QDoubleSpinBox()
-        self.chuck_z_input.setRange(-999, 0)
-        self.chuck_z_input.setValue(self.cfg.data.get('machine', {}).get('chuck_z_limit', -5.0))
+        chuck = Chuck.from_config(self.cfg)
+        self.chuck_face_enabled = QCheckBox("Use chuck face for collision checks")
+        self.chuck_face_enabled.setChecked(chuck.face is not None)
+        machine_layout.addRow("", self.chuck_face_enabled)
+        self.chuck_z_input.setDecimals(3)
+        face = chuck.face or 0.0
+        self.chuck_z_input.setRange(min(-999, face), max(0, face))
+        self.chuck_z_input.setValue(face)
+        self.chuck_z_input.setEnabled(chuck.face is not None)
+        self.chuck_face_enabled.toggled.connect(self.chuck_z_input.setEnabled)
         self.chuck_z_input.setSuffix(" mm")
-        self.chuck_z_input.setDecimals(1)
         machine_layout.addRow("Chuck Z-Limit (Collision Boundary):", self.chuck_z_input)
 
         # Zero means "not measured yet". The collision check then treats every
         # diameter as blocked, which raises false alarms rather than hiding a
         # crash — the safe direction for a value nobody has entered.
         self.chuck_diameter_input = QDoubleSpinBox()
-        self.chuck_diameter_input.setRange(0, 2000)
-        self.chuck_diameter_input.setValue(
-            self.cfg.data.get('machine', {}).get('chuck_diameter') or 0.0)
+        self.chuck_diameter_input.setDecimals(3)
+        self.chuck_diameter_input.setRange(0, max(2000, chuck.diameter or 0.0))
+        self.chuck_diameter_input.setValue(chuck.diameter or 0.0)
         self.chuck_diameter_input.setSuffix(" mm")
-        self.chuck_diameter_input.setDecimals(1)
         self.chuck_diameter_input.setSpecialValueText("not set — every diameter blocked")
         machine_layout.addRow("Chuck Diameter (over the jaws):", self.chuck_diameter_input)
 
@@ -207,9 +214,13 @@ class SettingsDialog(QDialog):
             # Most likely the key itself; it would be written to config.yaml.
             QMessageBox.warning(self, "Not saved", NOT_A_VARIABLE_NAME.replace("❌ ", ""))
             return
-        self.cfg.data['machine']['chuck_z_limit'] = self.chuck_z_input.value()
+        face = self.chuck_z_input.value()
+        if self.cfg.data.get('machine') is None:
+            self.cfg.data['machine'] = {}
+        machine = self.cfg.data['machine']
+        machine['chuck_z_limit'] = face if self.chuck_face_enabled.isChecked() else None
         diameter = self.chuck_diameter_input.value()
-        self.cfg.data['machine']['chuck_diameter'] = diameter if diameter > 0 else None
+        machine['chuck_diameter'] = diameter if diameter > 0 else None
         ai = self.cfg.data.setdefault('ai', {})
         ai['mode'] = self.ai_mode_combo.currentText()
         ai['offline'] = self.ai_offline_check.isChecked()
@@ -220,9 +231,9 @@ class SettingsDialog(QDialog):
         openai['base_url'] = self.openai_url_input.text().strip() or DEFAULT_OPENAI_BASE_URL
         openai['model'] = self.openai_model_input.text().strip()
         openai['api_key_env'] = key_env
-        self.cfg.data['paths']['camotics_exe'] = self.camotics_path_input.text().strip()
+        self.cfg.data.setdefault('paths', {})['camotics_exe'] = self.camotics_path_input.text().strip()
         self.cfg.data['paths']['sim_share'] = self.vm_share_input.text().strip()
-        self.cfg.data['ui']['font_base_pt'] = self.font_size_input.value()
+        self.cfg.data.setdefault('ui', {})['font_base_pt'] = self.font_size_input.value()
 
         try:
             config_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config.yaml")

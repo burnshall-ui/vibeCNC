@@ -18,6 +18,8 @@ from vibe_cnc.macro_model import MacroModel
 from vibe_cnc.gcode_highlighter import GCodeHighlighter, GCodeEditor, TitlePanel
 from vibe_cnc.diagnostics import blocking, errors, summary
 from vibe_cnc.lint_engine import LintEngine
+from vibe_cnc.chuck import CHUCK_UNCONFIGURED, Chuck
+from vibe_cnc.editor_analysis import EditorAnalysis
 from vibe_cnc.controls import load_control
 from vibe_cnc.specs import SpecError
 from vibe_cnc import ui_styles, verifier
@@ -65,7 +67,8 @@ class Main(QMainWindow):
         self.control = load_control(self.cfg)
         self.specs = self.control.specs
         self.ai = AIClient(self.cfg, control=self.control)
-        self.linter = LintEngine(self.cfg, control=self.control)
+        chuck = Chuck.from_config(self.cfg)
+        self.linter = LintEngine(self.cfg, control=self.control, chuck=chuck)
         self.camotics = CamoticsBridge(self.cfg)
 
         # --- LEFT: Tools/Macros with tabs ---
@@ -151,16 +154,13 @@ class Main(QMainWindow):
         self.dock.show_page(0)
 
         # --- RIGHT: 2D Plotter ---
-        machine = self.cfg.data.get('machine', {})
-        chuck_z = machine.get('chuck_z_limit', -5.0)
-        chuck_diameter = machine.get('chuck_diameter')
-        self.plotter = GCodePlotterWidget(self.cfg_colors, control=self.control,
-                                          chuck_z=chuck_z,
-                                          chuck_diameter=chuck_diameter,
-                                          tools=self.table.model().tool_data,
-                                          tools_available=self.table.model().tools_available)
+        model = self.table.model()
+        self.editor_analysis = EditorAnalysis(self.control, chuck, tools=model.tool_data,
+                                             tools_available=model.tools_available)
+        self.plotter = GCodePlotterWidget(self.cfg_colors, session=self.editor_analysis)
         # The position display above the picture, the timeline below it.
-        self.dro = DroPanel(self.cfg_colors, tool_format=self.control.tool_format)
+        self.dro = DroPanel(self.cfg_colors, tool_format=self.control.tool_format,
+                            readout_state=self.control.profile.readout_state)
         self.timeline = Timeline(self.cfg_colors)
         simBox = QWidget(); sv = QVBoxLayout(simBox); sv.setContentsMargins(0, 0, 0, 0); sv.setSpacing(0)
         sv.addWidget(self.dro); sv.addWidget(self.plotter, 1); sv.addWidget(self.timeline)
@@ -447,8 +447,12 @@ class Main(QMainWindow):
         self.chat.append(self.assist_format.system_html(text))
 
     def _append_findings(self, findings):
-        self._append_assistant_message("Lint", self.assist_format.findings_html(findings),
-                                       is_error=bool(findings))
+        self._append_lint_result(self.assist_format.findings_html(findings), bool(findings))
+
+    def _append_lint_result(self, html, is_error):
+        if self.linter.chuck.face is None:
+            html += "<br>" + CHUCK_UNCONFIGURED
+        self._append_assistant_message("Lint", html, is_error=is_error)
 
     def _handle_analyze_response(self, ok: bool, resp: str, role: str):
         if ok:
@@ -476,8 +480,7 @@ class Main(QMainWindow):
 
         shown = outcome.best or outcome.draft
         self._append_assistant_message(who, self.assist_format.answer_html(shown.answer))
-        self._append_assistant_message("Lint", self.assist_format.verdict_html(outcome),
-                                       is_error=not outcome.lint_clean)
+        self._append_lint_result(self.assist_format.verdict_html(outcome), not outcome.lint_clean)
         self.status.showMessage(f"{'✅' if outcome.lint_clean else '⚠️'} Code generated — "
                                 f"{self.assist_format.verdict(outcome)}", 8000)
 
@@ -491,9 +494,9 @@ class Main(QMainWindow):
     def _on_editor_changed(self):
         """A new program invalidates both the running and the held cursor."""
         code = self.editor.toPlainText()
-        if self.sim_state != "STOPPED" and code != self.plotter.pending_code:
+        if self.sim_state != "STOPPED" and code != self.editor_analysis.source:
             self._sim_stop()
-        self.plotter.pending_code = code
+        self.editor_analysis.source = code
         self.plotter.update_plot()
 
     def _on_cursor_changed(self):
@@ -590,6 +593,9 @@ class Main(QMainWindow):
         if fresh:
             # Start can beat the editor's delayed redraw.
             self.plotter.set_gcode(self.editor.toPlainText())
+        if self.editor_analysis.current.parse_error:
+            self.status.showMessage(self.editor_analysis.current.parse_error, 0)
+            return
         self.playback.start()
         if fresh:
             self.dro.clear()
@@ -673,8 +679,7 @@ class Main(QMainWindow):
             self.plotter.set_live_step(frame.line, frame.step, glide_ms=frame.glide_ms)
         if frame.line:
             modal = self.playback.modal_at(frame.line)
-            tool = self.playback.analysis.tool_items.get((modal or {}).get('tool') or 0)
-            self.dro.set_state(modal, tool)
+            self.dro.set_state(modal, tool_items=self.playback.analysis.tool_items)
             self.dro.set_block(self.playback.lines[frame.line - 1])
         else:
             self.dro.clear()
@@ -689,7 +694,7 @@ class Main(QMainWindow):
         self.timeline.set_progress(made, gliding)
 
     def _on_program_parsed(self):
-        self.playback.load(self.plotter.analysis, self.plotter.playback)
+        self.playback.load(self.editor_analysis.current, self.plotter.playback)
         self.timeline.set_moves(self.playback.index.weights(), self.plotter.move_colours())
 
     def _set_sim_speed(self, speed: float):
@@ -702,6 +707,8 @@ class Main(QMainWindow):
         fresh = self.sim_state == "STOPPED"
         if fresh:
             self.plotter.set_gcode(self.editor.toPlainText())
+        if self.editor_analysis.current.parse_error:
+            return
         frame = self.playback.seek(made)
         if frame is None:
             return
@@ -876,7 +883,7 @@ class Main(QMainWindow):
     def _lint_editor(self):
         """Check the current text and mark only errors and warnings."""
         code = self.editor.toPlainText()
-        findings = self.linter.run_all(code, parsed=self.plotter.analysis)
+        findings = self.linter.run_all(code, parsed=self.editor_analysis.lint_input())
         lines = [f.line for f in blocking(findings)]
         if lines:
             self.editor.set_error_lines(lines)

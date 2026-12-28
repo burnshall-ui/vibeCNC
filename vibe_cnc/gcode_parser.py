@@ -6,6 +6,7 @@ from operator import attrgetter
 from typing import List
 
 from .arc_geometry import ARC_SAMPLE_STEPS, sample_arc
+from .chuck import Chuck
 from .collision import first_collision_span, hits_chuck
 from .compensation import ArcTooTight, intersect_corners, offset_arc, offset_segment
 from .fanuc_arcs import programmed_arc
@@ -18,7 +19,7 @@ from .fanuc_cycles import (PATTERN_PASS_LIMIT, ROUGHING_PASS_LIMIT, box_corners,
 from .fanuc_tools import FANUC_TOOLS
 from .fanuc_modal import BOX_MODES, ModalState
 from .ir import Arc, Move, ProgramAnalysis, SimulationLimit, ToolChange, Toolpath
-from .tool_data import insert_radius, nose_direction_of, nose_offset
+from .tool_data import insert_radius, load_parser_tools, nose_direction_of, nose_offset
 
 # G-codes whose X/Z/U/W/R words are dwell times, offsets or cycle parameters
 # rather than a motion target. Reading them as a move draws a line that was
@@ -56,20 +57,13 @@ class GCodeParser:
     # where the contour actually runs.
     ARC_SAMPLE_STEPS = ARC_SAMPLE_STEPS
 
-    def __init__(self, chuck_z: float = -5.0, chuck_diameter: float = None, *, tools=None):
-        self.chuck_z = chuck_z  # Chuck face: anything behind it is inside the chuck
-        # Outside diameter of the jaws. None or <= 0 means "not configured", and
-        # then every diameter counts as blocked -- the check errs towards a false
-        # alarm rather than towards a missed crash.
-        self.chuck_diameter = chuck_diameter if (chuck_diameter or 0) > 0 else None
+    def __init__(self, chuck_z: float | None = None, chuck_diameter: float = None, *, tools=None):
+        chuck = Chuck(chuck_z, chuck_diameter)
+        self.chuck_z = chuck.face
+        self.chuck_diameter = chuck.diameter
         self.tools_available = True
         if tools is None:
-            from .tool_data import load_tools_json, tools_by_number
-            try:
-                tools = tools_by_number(load_tools_json(strict=True))
-            except (OSError, ValueError):
-                tools = {}
-                self.tools_available = False
+            tools, self.tools_available = load_parser_tools()
         self.tool_items = tools
         self.reset()
 
@@ -356,9 +350,10 @@ class GCodeParser:
             return
         self._moves.append(arc)
 
-        hit = first_collision_span(self._sample_arc(arc), self.chuck_z, self.chuck_diameter)
-        if hit is not None:
-            self.collisions.append([hit[0], hit[1], line_num])
+        if self.chuck_z is not None:
+            hit = first_collision_span(self._sample_arc(arc), self.chuck_z, self.chuck_diameter)
+            if hit is not None:
+                self.collisions.append([hit[0], hit[1], line_num])
 
         if self._compensating():
             self._compensate(arc)

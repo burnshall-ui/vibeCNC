@@ -19,6 +19,8 @@ import matplotlib.patches as patches
 # GCodeParser lives in gcode_parser so it stays importable without a GUI stack.
 # Re-exported here because this module has always been its import site.
 from vibe_cnc.gcode_parser import GCodeParser as GCodeParser
+from vibe_cnc.chuck import CHUCK_UNCONFIGURED, Chuck
+from vibe_cnc.editor_analysis import EditorAnalysis
 from vibe_cnc.controls import DEFAULT_TOOL_FORMAT, Control, load_control
 from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
@@ -127,6 +129,7 @@ class ToolpathPlotWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.limit_label = QLabel()
+        self.limit_label.setTextFormat(Qt.TextFormat.PlainText)
         self.limit_label.setWordWrap(True)
         self.limit_label.setStyleSheet("color: #FFCC88; background: #422516; padding: 5px;")
         self.limit_label.hide()
@@ -240,6 +243,8 @@ class ToolpathPlotWidget(QWidget):
         the check agree. Without a diameter the check treats every diameter as
         blocked, and the hatching spans the full width to say so.
         """
+        if self.analysis.chuck_z is None:
+            return
         diameter = self.analysis.chuck_diameter
         colour = CHUCK
         # Faint: it is a boundary to stay out of, and it can fill half the
@@ -498,8 +503,15 @@ class ToolpathPlotWidget(QWidget):
         self.live_max_line = None
         self.live_step = None
         self.analysis = analysis
-        self.limit_label.setText(analysis.limit.message if analysis.limit else "")
-        self.limit_label.setVisible(analysis.limit is not None)
+        notices = []
+        if analysis.parse_error:
+            notices.append(f"Simulation unavailable. {analysis.parse_error}")
+        if analysis.limit:
+            notices.append(analysis.limit.message)
+        if analysis.chuck_z is None:
+            notices.append(CHUCK_UNCONFIGURED)
+        self.limit_label.setText("\n".join(notices))
+        self.limit_label.setVisible(bool(notices))
         self.toolpath = analysis.toolpath
         self._collisions = analysis.collisions
         self.playback = PlaybackIndex(self.toolpath)
@@ -621,7 +633,9 @@ class ToolpathPlotWidget(QWidget):
         self._draw_highlight()
         if point is not None:
             gliding = self._glide['progress'] if self._glide is not None else 0.0
-            kind = self._kind_of(self.toolpath.moves[current]) if current is not None else ''
+            # A stationary block can change the motion mode at the previous endpoint.
+            move = self.toolpath.moves[current] if current is not None else None
+            kind = self._kind_of(move) if move and move.line == self.live_max_line else ''
             self.motion.emit(float(point[0]), float(point[1]), self._moves_reached(),
                              gliding, kind)
 
@@ -630,7 +644,7 @@ class ToolpathPlotWidget(QWidget):
         if glide_ms <= 0:
             return
         i = self._current_move()
-        if i is None or i in self._done_moves:
+        if i is None or i in self._done_moves or self.toolpath.moves[i].line != self.live_max_line:
             return
         points = self._points_of(self.toolpath.moves[i])
         # Length as drawn on a lathe: X is a diameter, so it counts half.
@@ -946,28 +960,31 @@ class ToolpathPlotWidget(QWidget):
 class GCodePlotterWidget(ToolpathPlotWidget):
     """Adapt the editor's configured source and tool library to the snapshot view."""
 
-    def __init__(self, colors: dict, chuck_z: float = -5.0,
+    def __init__(self, colors: dict, chuck_z: float | None = None,
                  chuck_diameter: float = None, parent=None, *,
-                 tools=None, tools_available: bool | None = None, control: Control | None = None):
-        control = control or load_control()
+                 tools=None, tools_available: bool | None = None, control: Control | None = None,
+                 session: EditorAnalysis | None = None):
+        control = session.control if session is not None else control or load_control()
         super().__init__(colors, parent, tool_format=control.tool_format)
         self.control = control
-        self.parser = self.control.new_parser(chuck_z, chuck_diameter, tools=tools,
-                                              tools_available=tools_available)
-        self.analysis = self._empty_analysis()
-        self.pending_code = None
+        self.session = session or EditorAnalysis(control, Chuck(chuck_z, chuck_diameter),
+                                                 tools=tools, tools_available=tools_available)
+        super().set_analysis(self.session.current)
         self.update_timer = QTimer(self)
         self.update_timer.setSingleShot(True)
         self.update_timer.timeout.connect(self._do_update)
 
-    def _empty_analysis(self):
-        return ProgramAnalysis(
-            control_id=self.control.id,
-            chuck_z=self.parser.chuck_z,
-            chuck_diameter=self.parser.chuck_diameter,
-            tool_items=dict(self.parser.tool_items),
-            tools_available=self.parser.tools_available,
-        )
+    @property
+    def parser(self):
+        return self.session.parser
+
+    @property
+    def pending_code(self):
+        return self.session.source
+
+    @pending_code.setter
+    def pending_code(self, code):
+        self.session.source = code
 
     def update_plot(self):
         """Debounce editor changes."""
@@ -980,28 +997,20 @@ class GCodePlotterWidget(ToolpathPlotWidget):
     def set_analysis(self, analysis: ProgramAnalysis):
         """A supplied snapshot owns its tool data and may use a different dialect."""
         self.update_timer.stop()
-        self.pending_code = None
+        self.session.load(analysis)
         super().set_analysis(analysis)
 
     def _do_update(self):
         self.update_timer.stop()
-        if self.pending_code is None:
-            return
-        if self.analysis is self.parser.analysis and self.pending_code == self.analysis.source:
-            return
-        super().set_analysis(self.parser.analyze(self.pending_code))
+        analysis = self.session.refresh()
+        if self.analysis is not analysis:
+            super().set_analysis(analysis)
 
     def set_tools(self, tools: dict, *, available: bool | None = None):
-        """Invalidate compensation, tool outlines and stock after a library edit."""
-        self.parser.source = None
-        self.parser.analysis = None
-        self.parser.tool_items = tools
-        if available is not None:
-            self.parser.tools_available = available
-        if self.pending_code is not None:
-            self._do_update()
-        elif self.toolpath is None:
-            self.analysis = self._empty_analysis()
+        self.update_timer.stop()
+        analysis = self.session.set_tools(tools, available)
+        if self.analysis is not analysis:
+            super().set_analysis(analysis)
 
     def set_gcode(self, gcode: str):
         """Set source and refresh immediately."""

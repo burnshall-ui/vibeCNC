@@ -10,8 +10,8 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from .controls import DEFAULT_TOOL_FORMAT
-from .readout import readout
+from .controls import DEFAULT_PROFILE, DEFAULT_TOOL_FORMAT
+from .readout import format_readout
 
 PANEL = '#14161A'
 EDGE = '#25272C'
@@ -20,20 +20,21 @@ MUTED = '#8A929E'
 FAINT = '#5F6875'
 CHIP = '#1D1F23'
 CHIP_EDGE = '#33363C'
-# The modal codes that move as the program runs are lit, the way the control
-# shows the active motion: G00 to G03 and the cycles.
-MOTION_CODES = ('G00', 'G01', 'G02', 'G03', 'G32', 'G90', 'G92', 'G94')
 
 
 class DroPanel(QWidget):
     """X and Z, tool, spindle, feed, modal codes and block, for one moment."""
 
-    def __init__(self, colors: dict, parent=None, *, tool_format=DEFAULT_TOOL_FORMAT):
+    def __init__(self, colors: dict, parent=None, *, tool_format=DEFAULT_TOOL_FORMAT,
+                 readout_state=DEFAULT_PROFILE.readout_state):
         super().__init__(parent)
         self.tool_format = tool_format
+        self._readout_state = readout_state
+        self._tool_items = None
+        self._lit_label = None
         self.setObjectName("Dro")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._accent = colors.get('FANUC_YELLOW', '#FFC800')
+        self._accent = colors.get('ACCENT', colors.get('FANUC_YELLOW', '#FFC800'))
         self._modal = None
         self._tool = None
         self._x = None
@@ -132,24 +133,26 @@ class DroPanel(QWidget):
         for value in (self.x_value, self.z_value):
             value.setMinimumWidth(width)
 
-    def set_state(self, modal, tool=None):
+    def set_state(self, modal, tool=None, *, tool_items=None):
         """The modal state of the block being run, and its tool's record."""
         self._modal = modal
         self._tool = tool
+        self._tool_items = tool_items
         self._refresh()
 
     def set_block(self, text: str):
         self.block.setText(text)
 
     def set_position(self, x, z, move=None):
-        """Where the tool is, and the kind of move it is making. Under G96 the
-        spindle speed follows the diameter."""
+        """Where the tool is, and the kind of move it is making. At constant surface
+        speed the spindle speed follows the diameter."""
         self._x = x
         self._z = z
         self._move = move or None
         self._refresh()
 
     def clear(self):
+        self._tool_items = None
         self._modal = None
         self._tool = None
         self._x = None
@@ -160,11 +163,15 @@ class DroPanel(QWidget):
 
     def text(self) -> dict:
         """What is shown, as readout gives it -- for tests and the curious."""
-        return readout(self._modal, self._x, self._z, self._tool, self._move,
-                       tool_format=self.tool_format)
+        return self._shown(self._readout_state(self._modal, self._move))
+
+    def _shown(self, state):
+        tool = self._tool_items.get(state.station) if self._tool_items is not None else self._tool
+        return format_readout(state, self._x, self._z, tool, self.tool_format)
 
     def _refresh(self):
-        shown = self.text()
+        state = self._readout_state(self._modal, self._move)
+        shown = self._shown(state)
         self.x_value.setText(shown['x'] or '—')
         self.z_value.setText(shown['z'] or '—')
         self.tool.setText(shown['tool'])
@@ -173,11 +180,12 @@ class DroPanel(QWidget):
         self.speed_actual.setText(shown['speed_actual'])
         self.feed.setText(shown['feed'] or '—')
         self.feed_actual.setText(shown['feed_actual'])
-        self._set_codes(shown['codes'])
+        self._set_codes(shown['codes'], state.motion_label)
 
-    def _set_codes(self, codes):
-        if [chip.text() for chip in self._chips] == codes:
+    def _set_codes(self, codes, lit_label):
+        if self._lit_label == lit_label and [chip.text() for chip in self._chips] == codes:
             return
+        self._lit_label = lit_label
         for chip in self._chips:
             # Out of the panel at once: a widget only marked for deletion
             # stays visible until the event loop gets to it, and one taken out
@@ -189,7 +197,7 @@ class DroPanel(QWidget):
         self._chips = []
         for code in codes:
             chip = QLabel(code)
-            chip.setObjectName("DroCodeLit" if code in MOTION_CODES else "DroCode")
+            chip.setObjectName("DroCodeLit" if code == lit_label else "DroCode")
             font = QFont(chip.font())
             font.setPointSizeF(getattr(self, '_base_pt', 10) * 0.85)
             chip.setFont(font)

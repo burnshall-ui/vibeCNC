@@ -154,6 +154,13 @@ class PlotOrientationTests(unittest.TestCase):
         arc, = [p for p in widget.ax.patches if isinstance(p, patches.Arc)]
         self.assertAlmostEqual(self._span(arc), 360., delta=0.5)
 
+    def test_missing_face_has_a_notice_and_no_hatched_collision_zone(self):
+        widget = self.plotter(ARCS, chuck_z=None, chuck_diameter=200.)
+        self.assertFalse(widget.limit_label.isHidden())
+        self.assertIn("Chuck collision check unavailable", widget.limit_label.text())
+        self.assertFalse(any(p.get_hatch() == '//' for p in widget.ax.patches))
+        self.assertFalse(widget.analysis.collisions)
+
     def test_the_chuck_stands_to_the_left_rather_than_lying_below(self):
         widget = self.plotter("G00 X30. Z0.\nG01 X30. Z-40. F0.2",
                               chuck_z=-100.0, chuck_diameter=200.0)

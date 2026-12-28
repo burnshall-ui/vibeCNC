@@ -28,7 +28,8 @@ machine:
   # See README.md, "Selecting a controller" for syntax and startup errors.
   control: fanuc_0i_tf
 
-  # Z of the chuck face. Anything behind it is inside the chuck.
+  # Measured Z of the chuck face in mm. Zero is valid. Omit or set to null
+  # to leave the face unconfigured and skip chuck checks in the plot and lint.
   chuck_z_limit: -100.0
 
   # Outside diameter over the jaws, in mm. MEASURE IT — do not estimate.

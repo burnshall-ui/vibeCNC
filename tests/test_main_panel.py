@@ -106,6 +106,8 @@ class OperatorPanelTests(PanelCase):
             self.assertIs(win.control, win.highlighter.control)
             self.assertIs(win.control, win.plotter.control)
             self.assertIs(win.control, win.linter.control)
+            self.assertIs(win.linter.chuck, win.editor_analysis.chuck)
+            self.assertIs(win.editor_analysis, win.plotter.session)
             self.assertIs(win.control, win.ai.control)
             self.assertIs(win.control, win.macroTable.model().control)
             self.assertIs(win.control, win.completer.control)
@@ -614,6 +616,19 @@ class AssistBoxKeyTests(PanelCase):
         self.assertNotIn("**", shown)
         self.assertEqual(len(sent), 1)
 
+    def test_unset_chuck_face_is_visible_in_plot_lint_and_generated_results(self):
+        from vibe_cnc.chuck import CHUCK_UNCONFIGURED
+        cfg = self.module.SettingsManager(os.path.join(ROOT, "config.example.yaml"))
+        del cfg.data["machine"]["chuck_z_limit"]
+        with mock.patch.object(self.module, "SettingsManager", return_value=cfg):
+            win, _sent = self.generate((True, f"```\n{self.G76_RIGHT}\n```"))
+        self.assertIn(CHUCK_UNCONFIGURED, win.plotter.limit_label.text())
+        self.assertTrue(self.wait_for_chat(win, self.PIECE_CLEAN))
+        self.assertIn(CHUCK_UNCONFIGURED, win.chat.toPlainText())
+        win.chat.clear()
+        win.lint_only()
+        self.assertIn(CHUCK_UNCONFIGURED, win.chat.toPlainText())
+
     def test_chat_displays_literal_code_and_restores_the_input_after_generation(self):
         code = self.G76_RIGHT + "\n(<b> & **literal**)"
         win, _sent = self.generate((True, f"```gcode\n{code}\n```"))
@@ -771,6 +786,65 @@ class PlaybackPanelTests(PanelCase):
     def step(self, win):
         win._sim_step()
         win.plotter._finish_glide()
+
+    def test_readout_uses_profile_labels_station_and_speed_during_playback(self):
+        from dataclasses import replace
+        from vibe_cnc.controls import _PROFILES, DEFAULT_CONTROL
+        from vibe_cnc.readout import ReadoutState
+
+        class AlternateModalParser(_PROFILES[DEFAULT_CONTROL].parser_type):
+            def analyze(self, code):
+                original = super().analyze(code)
+                modal = {line: {"station": 7, "rpm": 600, "advance": 0.25, "mode": "TURN"}
+                         for line in original.modal}
+                return replace(original, modal=modal)
+
+        def alternate_state(modal, move):
+            if not modal:
+                return ReadoutState()
+            return ReadoutState(station=modal["station"], speed=modal["rpm"], spindle_running=True,
+                                feed=modal["advance"], codes=(modal["mode"], "RPM"),
+                                motion_label=modal["mode"])
+
+        profile = replace(_PROFILES[DEFAULT_CONTROL], parser_type=AlternateModalParser,
+                          readout_state=alternate_state)
+        with mock.patch.dict(_PROFILES, {DEFAULT_CONTROL: profile}):
+            win = self.window()
+            win.plotter.set_tools({7: {"name": "alternate tool"}})
+            self.start(win)
+            self.step(win)
+            self.assertEqual(win.dro.tool_name.text(), "alternate tool")
+            self.assertEqual(win.dro.speed_actual.text(), "SACT 600 /min")
+            self.assertEqual(win.dro.feed_actual.text(), "ACT.F 150 mm/min")
+            self.assertEqual([(chip.text(), chip.objectName()) for chip in win.dro._chips],
+                             [("TURN", "DroCodeLit"), ("RPM", "DroCode")])
+
+    def test_motion_mode_can_change_without_moving_the_tool(self):
+        win = self.window()
+        win.editor.setPlainText("G00 X40 Z5\nG01 F0.3\nM30")
+        self.start(win)
+        self.step(win)
+        self.assertEqual(win.dro.feed.text(), "rapid")
+        self.step(win)
+        self.assertEqual(win.dro.codes()[0], "G01")
+        self.assertEqual(win.dro.feed.text(), "0.3 mm/rev")
+        self.assertEqual(win.plotter._tool_point(), (40., 5.))
+
+    def test_failed_parse_clears_timeline_blocks_start_and_recovers(self):
+        win = self.window()
+        self.assertTrue(win.timeline.weights)
+        win.editor.setPlainText("G00 X36")
+        with mock.patch.object(win.editor_analysis.parser, "analyze", side_effect=ValueError("bad input")):
+            self.start(win)
+            self.assertEqual(win.sim_state, "STOPPED")
+            self.assertFalse(win.plotter.toolpath.moves)
+            self.assertFalse(win.timeline.weights)
+            self.assertIn("bad input", win.plotter.limit_label.text())
+            win.lint_only()
+            self.assertIn("bad input", win.chat.toPlainText())
+        self.start(win)
+        self.assertEqual(win.sim_state, "RUNNING")
+        self.assertNotIn("bad input", win.plotter.limit_label.text())
 
     def test_incomplete_playback_shows_a_persistent_plot_limit_until_reparse(self):
         win = self.window()

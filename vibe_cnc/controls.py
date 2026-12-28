@@ -9,6 +9,8 @@ from .camotics_bridge import CamoticsPreview
 from .fanuc_macros import FANUC_MACROS, FanucMacros
 from .fanuc_completion import FanucCompletion
 from .fanuc_export import prepare_camotics
+from .fanuc_readout import readout_state
+from .readout import ReadoutState
 from .fanuc_lint import FanucRules
 from .gcode_text import EditorSyntax, FANUC_SYNTAX
 from .gcode_parser import CYCLE_CODES, GCodeParser
@@ -24,6 +26,7 @@ class Profile:
     completion_type: type
     assist: ModuleType
     macros: FanucMacros
+    readout_state: Callable[[dict | None, str | None], ReadoutState]
     prepare_camotics: Callable[[str], CamoticsPreview] | None = None
 
 
@@ -38,6 +41,7 @@ _PROFILES = {
         assist=fanuc_assist,
         macros=FANUC_MACROS,
         prepare_camotics=prepare_camotics,
+        readout_state=readout_state,
     ),
 }
 

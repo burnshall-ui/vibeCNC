@@ -8,7 +8,7 @@ import unittest
 
 from tests.old_paths import paths_of
 from vibe_cnc.gcode_parser import GCodeParser
-from vibe_cnc.readout import active_codes, feed_per_minute, readout, spindle_rpm
+from vibe_cnc.readout import ReadoutState, active_codes, feed_per_minute, readout, spindle_rpm
 
 # What the parser records after N120 G96 S150 M03 of O0002, the shaft.
 ROUGHING = {'motion': 'G01', 'plane': 'G18', 'units': 'G21', 'comp': 'G40',
@@ -17,6 +17,10 @@ ROUGHING = {'motion': 'G01', 'plane': 'G18', 'units': 'G21', 'comp': 'G40',
 
 
 class SpeedTests(unittest.TestCase):
+    def test_surface_feet_per_minute_uses_the_ir_diameter_in_mm(self):
+        state = ReadoutState(unit="in", surface_speed=True, speed=60, spindle_running=True)
+        self.assertAlmostEqual(state.rpm(25.4), 60 * 12 / math.pi)
+
     def test_constant_surface_speed_turns_faster_on_a_smaller_diameter(self):
         # 1000 * 150 / (pi * 24) = 1989.4
         self.assertAlmostEqual(spindle_rpm(ROUGHING, 24.0), 150000 / (math.pi * 24.0))

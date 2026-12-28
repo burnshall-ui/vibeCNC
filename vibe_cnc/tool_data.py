@@ -74,6 +74,14 @@ def tools_by_number(payload: dict) -> dict:
     return tools
 
 
+def load_parser_tools():
+    """Return tool records and whether the library could be read, even when empty."""
+    try:
+        return tools_by_number(load_tools_json(strict=True)), True
+    except (OSError, ValueError):
+        return {}, False
+
+
 # Imaginary tool nose direction (Fanuc "tool nose radius compensation" tip
 # number, 0-9). The programmed point is the imaginary tool nose -- the corner
 # where the two tangents of the insert meet -- while compensation is computed

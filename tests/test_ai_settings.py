@@ -147,6 +147,21 @@ class TestConnectionTests(unittest.TestCase):
         critical.assert_not_called()
         return dump.call_args.args[0]
 
+    def test_missing_face_and_zero_round_trip_independently_of_diameter(self):
+        for face in (None, 0, -1000):
+            with self.subTest(face=face):
+                cfg = SimpleNamespace(data={"machine": {"chuck_z_limit": face, "chuck_diameter": 80},
+                                            "paths": {}, "ui": {}})
+                dialog = SettingsDialog(cfg)
+                self.addCleanup(dialog.deleteLater)
+                self.assertEqual(dialog.chuck_z_input.isEnabled(), face is not None)
+                self.assertEqual(self.save(dialog)["machine"], {"chuck_z_limit": face, "chuck_diameter": 80})
+                dialog.chuck_face_enabled.setChecked(True)
+                dialog.chuck_z_input.setValue(0)
+                self.assertEqual(self.save(dialog)["machine"]["chuck_z_limit"], 0)
+                dialog.chuck_face_enabled.setChecked(False)
+                self.assertIsNone(self.save(dialog)["machine"]["chuck_z_limit"])
+
     def test_saving_openai_writes_its_section_into_a_config_that_had_none(self):
         dialog = self.dialog("claude")
         del dialog.cfg.data["ai"]["openai"]

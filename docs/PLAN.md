@@ -12,7 +12,8 @@ machine-specific behaviour on the Takisawa.
 ## How a program reaches the screen
 
 1. [The main window](../vibe_cnc.py) loads the settings, tool and macro
-   libraries and control specs. Editor changes schedule a parse. Starting
+   libraries and control specs. The editor analysis and linter share the
+   [chuck setup](../vibe_cnc/chuck.py). Editor changes schedule a parse. Starting
    playback requests the current text immediately. Editing text or tools
    resets playback.
 2. [GCodeParser](../vibe_cnc/gcode_parser.py) reads FANUC blocks, follows
@@ -27,7 +28,8 @@ machine-specific behaviour on the Takisawa.
    line. Its controller handles stops, cycle steps, seeking and speed.
    Qt drives the timers. The position display and plot share the same
    modal state, including across skipped contour lines.
-4. [The plotter](../vibe_cnc/gcode_plotter.py) renders the snapshot.
+4. [EditorAnalysis](../vibe_cnc/editor_analysis.py) owns the editor parser, pending
+   source and snapshot. [The plotter](../vibe_cnc/gcode_plotter.py) renders it.
    [The linter](../vibe_cnc/lint_engine.py) can reuse it when the text
    and chuck settings match. If an edit is still waiting for the plot,
    lint parses the current text with the editor's tool data. Each generated
@@ -91,7 +93,7 @@ styling and scaling.
 startup. See [Selecting a controller](../README.md#selecting-a-controller)
 for the local YAML setting. Each ID in `_PROFILES` binds a parser type,
 required cycle cards, a lint rule class, editor syntax, completion rules,
-macro syntax and the AI helpers for that control.
+macro syntax, position display adapter and the AI helpers for that control.
 The parser type supplies the tool format used by the rest of the profile. [specs.py](../vibe_cnc/specs.py) loads the matching TOML data.
 An unregistered ID, invalid specs or missing required cards stop startup.
 The sole implemented profile is [fanuc_0i_tf](../specs/fanuc_0i_tf/).
@@ -196,9 +198,12 @@ cycle lines, chuck settings and the tool snapshot.
 ## Rendering and playback
 
 `ToolpathPlotWidget.set_analysis()` accepts a completed snapshot without
-constructing a parser. `GCodePlotterWidget` adapts the editor's
-text and tool changes to that interface. Reframing reuses the loaded
-analysis and playback index.
+constructing a parser. `GCodePlotterWidget` schedules a refresh on the Qt
+timer. `EditorAnalysis` reuses a snapshot for the same source, control, chuck
+and tool library. Changing tools invalidates the editor snapshot. A failed
+parse clears the displayed geometry and can be retried on the same text.
+A supplied external snapshot keeps its own tools until editor text takes over.
+Reframing reuses the loaded analysis and playback index.
 
 | Module | Responsibility |
 |---|---|
@@ -206,7 +211,7 @@ analysis and playback index.
 | [stock_model.py](../vibe_cnc/stock_model.py) | Remaining inner and outer radii along Z after completed moves |
 | [plot_stock.py](../vibe_cnc/plot_stock.py) | Blank, hatched section and turned surface |
 | [tool_shape.py](../vibe_cnc/tool_shape.py) and [plot_tools.py](../vibe_cnc/plot_tools.py) | Tool outlines, reusable artists and change markers |
-| [readout.py](../vibe_cnc/readout.py) | Position display values for the active block |
+| [readout.py](../vibe_cnc/readout.py) | Format the selected profile's `ReadoutState` (station, speed, feed, units and modal labels) |
 | [timeline.py](../vibe_cnc/timeline.py) | Playback progress, seeking and speed controls |
 
 The datum shows the active `wcs` label during playback. The overview shows
@@ -239,7 +244,7 @@ Paths are relative to [vibe_cnc/](../vibe_cnc/) unless linked elsewhere.
 | Editor | `FANUC_SYNTAX` in `gcode_text.py` recognizes parentheses, semicolons and address words. `fanuc_completion.py` combines spec data with starters, prefixes, axis hints and macro calls. | Test compact blocks, comments, completion and inserted text in each dialect. |
 | Tools | `fanuc_tools.py` splits station and two offset digits. The library stores numeric stations and offsets. `tool_data.py` supplies tip orientations to compensation and `stock_model.py`. FANUC lint messages still refer to T words. | Check the selected [tool library](../tools/tools.json), offset syntax and tool-post orientation together. |
 | Macros | `fanuc_macros.py` interprets M98/G65 and P numbers from [macros.json](../tools/macros.json). | Check editing, filtering and insertion separately from execution support. |
-| Display | `readout.py` interprets G20, G96, G98 and M05 and maps move purposes to G words. `dro_panel.py` lists motion codes. The main window labels M01. | Supply compatible modal values or adapt the display. Verify speed, feed, units and optional stops. |
+| Display | `fanuc_readout.py` maps FANUC modal groups and move purposes to `ReadoutState`. The main window labels M01. | Supply a readout adapter and verify speed, feed, station lookup, motion labels and optional stops. |
 | AI and verification | `fanuc_assist.py` selects FANUC defaults, reference words, examples and the draft inventory. The shared loop expects a single fenced program and accepts protected M codes from the linter. | Review default and saved prompts, [shop rules](../policies.md), snippet boundaries and deletion checks together. |
 | Simulation export | [fanuc_export.py](../vibe_cnc/fanuc_export.py) prepares the preview and describes spindle approximations for confirmation. Both launch paths share one handler. VM copies always use the original text and require explicit action. | Verify each destination independently. These substitutions do not translate an entire dialect. |
 | Evaluation | [Review mutations](../evals/review_eval.py), [generation tasks](../evals/generate_eval.py), [programs](../programs/) and [fixtures](../tests/fixtures/) exercise the current profile. | Keep these as FANUC regressions and add independent cases for each new profile. |

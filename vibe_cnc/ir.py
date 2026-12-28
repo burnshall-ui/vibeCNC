@@ -117,13 +117,19 @@ class ProgramAnalysis:
     collisions: Tuple[Any, ...] = ()
     program_end: Optional[dict] = None
     cycle_lines: FrozenSet[int] = field(default_factory=frozenset)
-    chuck_z: float = -5.0
+    chuck_z: Optional[float] = None
     chuck_diameter: Optional[float] = None
     tool_items: Mapping[int, dict] = field(default_factory=dict)
     tools_available: bool = True
     # Untagged snapshots may be displayed but cannot satisfy a lint cache lookup.
     control_id: Optional[str] = None
     limit: Optional[SimulationLimit] = None
+    parse_error: Optional[str] = None
+
+    def matches(self, source, control_id, chuck):
+        """Check the inputs shared between editor and isolated lint analyses."""
+        return (self.source == source and self.control_id == control_id
+                and self.chuck_z == chuck.face and self.chuck_diameter == chuck.diameter)
 
     def modal_at(self, line: int) -> dict | None:
         """Return the last executed row's state, including across skipped rows."""

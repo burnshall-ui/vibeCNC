@@ -152,10 +152,10 @@ remains a separate, explicit copy command.
      control: fanuc_0i_tf
    ```
 
-3. Save the file and restart the app. The profile selects the parser used by
-   the plotter, lint rules, editor syntax, completion rules, tool number
-   format and specifications used by AI prompts. Review the machine limits and shop policies
-   separately when changing setups.
+3. Save the file and restart the app. The profile selects the parser, lint rules,
+   position display adapter, completion rules, tool number format, syntax
+   highlighting and specifications used by AI prompts. Review the machine
+   limits and shop policies separately when changing setups.
 
 `fanuc_0i_tf` (FANUC 0i-TF, system A) is the only supported ID and the
 default if the key is missing or blank. If startup reports an unknown ID,
@@ -165,9 +165,13 @@ a new controller. See [controller registration](docs/PLAN.md#b-control-specifica
 
 ### Machine and shop settings
 
-- `machine.chuck_z_limit` locates the chuck face. Use the measured outside
-  diameter over the jaws for `machine.chuck_diameter`. While it is unset,
-  every diameter behind the face counts as blocked.
+- `machine.chuck_z_limit` locates the chuck face in millimetres. Zero is a
+  valid position. With the key omitted or set to `null`, the plot shows no
+  chuck zone and the linter skips chuck collisions. Both displays indicate
+  the missing measurement. Set it in **Settings → Machine** and restart.
+- `machine.chuck_diameter` is the measured outside diameter over the jaws.
+  With a configured face and an unset or nonpositive diameter, every
+  diameter behind the face counts as blocked.
 - `policies` sets the expected header codes, units, work offset and protected
   M-codes. The AI reviewer reads [policies.md](policies.md). The linter reads
   configuration, cycle cards and Python rules. Editing the Markdown alone
