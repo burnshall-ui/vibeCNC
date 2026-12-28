@@ -58,8 +58,8 @@ class Task:
 
 # What a shop asks for, every value a program needs given, so a model has no
 # reason to invent one. Programs and pieces of programs, English and German.
-# Depths of cut stay within ap_max of T01, 2 mm in diameter: until 2026-12-28 two
-# tasks asked for more, which the linter reports now.
+# Depths of cut stay well within ap_max of T01 in the tool table: the linter reports
+# a deeper one since 2026-12-28, when two tasks asked for more than was allowed then.
 TASKS = [
     Task("thread_m20",
          "Cut an external M20x2.5 thread, 30 mm long, with G76. Threading tool T0303, "

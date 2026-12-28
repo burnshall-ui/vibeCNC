@@ -4,15 +4,16 @@
   "tool_table": [
     {
       "t": 1,
+      "offset": 1,
       "name": "CNMG1204P-S External",
       "type": "turn_rough",
-      "insert_radius_mm": 0.8,
-      "holder": "PCLNR2525",
       "limits": {
-        "vc_max": 180,
-        "ap_max": 2.0,
+        "vc_max": 180.0,
+        "ap_max": 4.0,
         "f_max": 0.35
       },
+      "insert_radius_mm": 0.8,
+      "holder": "PCLNR2525",
       "nose_direction": 2
     },
     {
