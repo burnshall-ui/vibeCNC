@@ -168,12 +168,14 @@ class StockModel:
         the part of the move that reaches the cell -- one of its two ends, or
         where it crosses u, or for a blade u less its width.
         """
+        if body.kind != 'blade':
+            self._sweep_quadrant(start, end, body)
+            return
         s = body.towards
         ra, ua = start[0] / 2.0, s * start[1]
         rb, ub = end[0] / 2.0, s * end[1]
         slope = math.tan(math.radians(body.trailing_deg))
-        outer = body.kind != 'inner'
-        width = body.width if body.kind == 'blade' else math.inf
+        width = body.width
 
         for i in self._cells_between(min(ua, ub), max(ua, ub) + width, s):
             u = s * self.z[i]
@@ -184,14 +186,41 @@ class StockModel:
                     reach.append((ra + (rb - ra) * (bound - ua) / (ub - ua), bound))
             if not reach:
                 continue
-            if outer:
-                edge = min(r + (u - up) * slope for r, up in reach)
-                if edge < self.outer[i]:
-                    self.outer[i] = edge
+            edge = min(r + (u - up) * slope for r, up in reach)
+            if edge < self.outer[i]:
+                self.outer[i] = edge
+
+    def _sweep_quadrant(self, start, end, body):
+        """The same for a body without a width, a stretch of slices at a time:
+        most of a playback's work is here, on every change in the editor.
+
+        A slice within the move is reached from the end nearer the chuck and
+        from the point right at it, one behind the move from both ends. Each
+        of these edges is a straight line along Z.
+        """
+        s = body.towards
+        near, far = sorted(((s * start[1], start[0] / 2.0), (s * end[1], end[0] / 2.0)))
+        (ua, ra), (ub, rb) = near, far
+        slope = math.tan(math.radians(body.trailing_deg))
+        if body.kind == 'inner':
+            radii, slope, better = self.inner, -slope, max
+        else:
+            radii, better = self.outer, min
+
+        within = self._cells_between(ua, math.nextafter(ub, -math.inf), s)
+        a, b = within.start, within.stop
+        if a < b:
+            if ra == rb:
+                radii[a:b] = [better(old, ra) for old in radii[a:b]]
             else:
-                edge = max(r - (u - up) * slope for r, up in reach)
-                if edge > self.inner[i]:
-                    self.inner[i] = edge
+                lean = (rb - ra) / (ub - ua)
+                radii[a:b] = [better(old, ra + (s * z - ua) * slope, ra + (s * z - ua) * lean)
+                              for old, z in zip(radii[a:b], self.z[a:b])]
+        behind = self._cells_between(ub, math.inf, s)
+        a, b = behind.start, behind.stop
+        if a < b:
+            radii[a:b] = [better(old, ra + (s * z - ua) * slope, rb + (s * z - ub) * slope)
+                          for old, z in zip(radii[a:b], self.z[a:b])]
 
     def _drill(self, start, end, radius):
         """A drill entering from the front, its point at the deeper end."""

@@ -533,5 +533,18 @@ class SampleArcTests(unittest.TestCase):
                 self.assertAlmostEqual(points[4][1], -18 - math.sqrt(2))
 
 
+
+class SweepTests(unittest.TestCase):
+    def test_every_way_round_gives_the_same_cut(self):
+        # The edge behind the tip rises 5 degrees from the end nearer the chuck.
+        for start, end in (((40.0, -10.0), (20.0, -30.0)), ((20.0, -30.0), (40.0, -10.0))):
+            model = StockModel(Stock(60.0, 50.0, 0.0))
+            model.cut(start, end, Body('outer', towards=1, trailing_deg=5.0))
+            at = lambda z: model.at(z)[1]
+            self.assertAlmostEqual(at(-31), 60, delta=1e-9)
+            for z in (-25.0, -15.0, -5.0):
+                self.assertAlmostEqual(at(z), 20 + 2 * (z + 30) * math.tan(math.radians(5)), delta=0.01)
+
+
 if __name__ == "__main__":
     unittest.main()
