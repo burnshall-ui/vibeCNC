@@ -19,6 +19,7 @@ import matplotlib.lines as lines
 from matplotlib.colors import to_hex
 
 from tests.old_paths import paths_of
+from tests.test_quick_picture import moves_drawn
 from vibe_cnc.arc_geometry import arc_sweep
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Stock, Toolpath
@@ -100,7 +101,7 @@ class PlotOrientationTests(unittest.TestCase):
         move = Move(1, (20., 0.), (20., -2.), 'finish')
         analysis = ProgramAnalysis(source="TURN", toolpath=Toolpath((move,)))
         widget.set_analysis(analysis)
-        self.assertFalse(widget.update_timer.isActive())
+        self.assertFalse(widget.is_behind())
         widget.set_tools({})
         self.assertIs(widget.analysis, analysis)
         self.assertEqual(widget.toolpath.moves, (move,))
@@ -689,21 +690,21 @@ class PlotPlaybackTests(unittest.TestCase):
         total = widget.steps_in_line(self.CALL)
 
         widget.set_live_max_line(self.CALL - 1)
-        before = len(widget.ax.lines)
+        before = moves_drawn(widget)
 
         widget.set_live_step(self.CALL, 0)
-        self.assertEqual(len(widget.ax.lines), before)
+        self.assertEqual(moves_drawn(widget), before)
         widget.set_live_step(self.CALL, 1)
-        self.assertEqual(len(widget.ax.lines), before + 1)
+        self.assertEqual(moves_drawn(widget), before + 1)
         widget.set_live_step(self.CALL, 2)
-        self.assertEqual(len(widget.ax.lines), before + 2)
+        self.assertEqual(moves_drawn(widget), before + 2)
 
         # The last step is the whole line, which is what a line-by-line
         # playback shows for it.
         widget.set_live_step(self.CALL, total)
-        self.assertEqual(len(widget.ax.lines), before + total)
+        self.assertEqual(moves_drawn(widget), before + total)
         widget.set_live_max_line(self.CALL)
-        self.assertEqual(len(widget.ax.lines), before + total)
+        self.assertEqual(moves_drawn(widget), before + total)
 
     def test_step_end_is_where_the_move_ends(self):
         widget = self.plotter()
@@ -736,17 +737,12 @@ class PlotPlaybackTests(unittest.TestCase):
         # roughing's green it would add nothing to the picture.
         widget = self.plotter(code=self.FINISHED)
 
-        def finishing(w):
-            # Markers are single points; a move is two.
-            return [ln for ln in w.ax.lines
-                    if ln.get_color() == PATH_COLOURS['finish'] and len(ln.get_xdata()) == 2]
+        # So many moves are drawn in bundles, one for each colour.
+        bundles = {to_hex(b.get_edgecolor()[0]).upper(): b for b in widget._scene['made']}
+        run, roughing = bundles[PATH_COLOURS['finish']], bundles[PATH_COLOURS['cut']]
 
-        run = finishing(widget)
-        roughing = [ln for ln in widget.ax.lines if ln.get_color() == PATH_COLOURS['cut']]
-
-        self.assertEqual(len(run), 3)
-        self.assertGreater(min(ln.get_zorder() for ln in run),
-                           max(ln.get_zorder() for ln in roughing))
+        self.assertEqual(len(run.get_paths()), 3)
+        self.assertGreater(run.get_zorder(), roughing.get_zorder())
 
     def test_the_finishing_run_appears_with_its_moves(self):
         widget = self.plotter(code=self.FINISHED)

@@ -48,6 +48,26 @@ class EditorAnalysisTests(unittest.TestCase):
         self.assertIsNone(recovered.parse_error)
         self.assertEqual(recovered.toolpath.moves[-1].end, (20, 0))
 
+    def test_work_for_another_thread_changes_nothing_until_it_is_adopted(self):
+        first = self.session.refresh()
+        self.assertIsNone(self.session.work(), "nothing is due")
+        self.session.source = "G00 X20 Z0"
+        parser, work = self.session.parser, self.session.work()
+        self.session.source = "G00 X10 Z0"      # typed while it works
+        analysis, its_parser = work()
+        self.assertEqual(analysis.source, "G00 X20 Z0")
+        self.assertIsNot(its_parser, parser)
+        self.assertIs(self.session.current, first)
+        self.session.source = "G00 X20 Z0"
+        self.session.adopt(analysis, its_parser)
+        self.assertIs(self.session.refresh(), analysis)
+        self.assertIs(self.session.parser, its_parser)
+        with patch.object(self.control.parser_type, "analyze", side_effect=ValueError("broken input")):
+            self.session.source = "G00 X30"
+            failed, _parser = self.session.work()()
+        self.assertEqual((failed.source, failed.toolpath.moves), ("G00 X30", ()))
+        self.assertIn("broken input", failed.parse_error)
+
     def test_lint_handles_a_profile_returning_a_failed_snapshot_directly(self):
         failed = ProgramAnalysis(source="?", parse_error="unreadable block")
         engine = LintEngine(SimpleNamespace(data={}), control=self.control, chuck=self.session.chuck)

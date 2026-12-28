@@ -96,6 +96,12 @@ class ToolLayer:
         self._cache = {}
         self.visible = []
 
+    def remove(self):
+        for artists in self._cache.values():
+            for artist in artists:
+                artist.remove()
+        self._cache, self.visible = {}, []
+
     def place(self, number, point):
         if point is None or number is None:
             active = []

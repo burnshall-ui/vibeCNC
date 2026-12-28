@@ -2,6 +2,7 @@
 
 import math
 import time
+from dataclasses import replace
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QSizePolicy, QMenu, QLabel
 from PyQt6.QtCore import QTimer, pyqtSignal, Qt
 from PyQt6.QtGui import QCursor
@@ -19,6 +20,7 @@ import matplotlib.patches as patches
 # GCodeParser lives in gcode_parser so it stays importable without a GUI stack.
 # Re-exported here because this module has always been its import site.
 from vibe_cnc.gcode_parser import GCodeParser as GCodeParser
+from vibe_cnc.after_pause import AfterPause
 from vibe_cnc.chuck import CHUCK_UNCONFIGURED, Chuck
 from vibe_cnc.editor_analysis import EditorAnalysis
 from vibe_cnc.controls import DEFAULT_TOOL_FORMAT, Control, load_control
@@ -57,11 +59,30 @@ PATH_COLOURS = {
 }
 # The moves a playback has not reached yet.
 GHOST_ALPHA = 0.28
-# Chords an arc ahead of the playback is drawn with.
+# Chords an arc ahead of the playback is drawn with, and one made in a bundle.
 ARC_CHORDS = 24
+MADE_ARC_CHORDS = 96
+# This many moves made are artists of their own, so a playback step only adds
+# one. A roughed part has hundreds of moves; beyond this they are drawn as one
+# collection per style, which is ten times as fast.
+SINGLY = 40
+# Pause in the typing before the picture follows.
+REDRAW_DELAY_MS = 150
 
 # A datum mark: a circle with two opposite quarters filled.
 ORIGIN_MARK = Path.make_compound_path(Path.wedge(0, 90), Path.wedge(180, 270))
+
+
+class PlotData:
+    """What the picture of a program needs worked out: seconds for a long one,
+    and nothing in here touches a widget, so it can be done in another thread."""
+
+    def __init__(self, analysis: ProgramAnalysis):
+        path = analysis.toolpath
+        self.hits = material_hits(analysis)
+        self.playback = PlaybackIndex(path)
+        self.stock = StockPlayback(path, analysis.tool_items, changes=self.playback.tools)
+        self.stock.at()     # the picture starts with everything cut
 
 
 class ToolpathPlotWidget(QWidget):
@@ -170,9 +191,8 @@ class ToolpathPlotWidget(QWidget):
         self._stop_glide()
         self.ax.clear()
         self._scene = {}
-        self._done_moves = set()
-        self._ahead_for = None
-        self._tools_shown = None
+        self._static_for = None     # what the static layer was drawn from
+        self._forget_moves()
         self._stock_drawn = None
         self._glow = []
         self._tools = ToolLayer(self.ax, self.analysis.tool_items, self.accent)
@@ -180,6 +200,26 @@ class ToolpathPlotWidget(QWidget):
         self._origin_text = None
         self._invalidate()
         self._setup_plot()
+
+    def _forget_moves(self):
+        """Nothing of the path is drawn any more."""
+        self._made = 0              # moves drawn as made, counted from the first
+        self._bundled = 0           # those of them that are in the bundle
+        self._ahead_for = None
+        self._tools_shown = None
+        self._several = {}          # see _sync_several
+
+    def _clear_path(self):
+        """Take the path out of the picture, for the next one over the same
+        blank. The axes and the material stay; drawing them again took longer
+        than the path itself."""
+        self._stop_glide()
+        for key in list(self._scene):
+            if key not in ('centre', 'origin', 'stock'):
+                self._drop(key)
+        self._forget_moves()
+        self._tools.remove()
+        self._tools = ToolLayer(self.ax, self.analysis.tool_items, self.accent)
 
     def _draw_empty(self):
         self._clear_axes()
@@ -224,15 +264,18 @@ class ToolpathPlotWidget(QWidget):
         clear() throws the old limits away, so every redraw has to set them
         again.
         """
+        before = self.ax.get_xlim(), self.ax.get_ylim()
         if self._last_xlim and self._last_ylim:
             self.ax.set_xlim(self._last_xlim)
             self.ax.set_ylim(self._last_ylim)
         self._match_aspect()
-        self._invalidate()
+        if (self.ax.get_xlim(), self.ax.get_ylim()) != before:
+            self._invalidate()
 
     def _on_resize(self, _event):
         """Keeps the picture to scale when the panel changes shape."""
         self._apply_view()
+        self._invalidate()
 
     def shutdown(self):
         """Stop the motion timer before the view goes away."""
@@ -333,7 +376,14 @@ class ToolpathPlotWidget(QWidget):
 
     def _draw_scene(self):
         """Build the static, scene and motion layers for this snapshot."""
+        static_for = (self.toolpath.stock, self.analysis.chuck_z, self.analysis.chuck_diameter,
+                      self.mirror, tuple(self.fig.bbox.size))
+        if self._static_for == static_for:
+            self._clear_path()
+            self._sync_scene()
+            return
         self._clear_axes()
+        self._static_for = static_for
         draw_blank(self.ax, self.toolpath.stock, self.mirror, LABEL)
         self._draw_chuck()
         self._put('centre', [self.ax.axhline(0.0, color=CENTRE_LINE, linewidth=0.8,
@@ -369,52 +419,29 @@ class ToolpathPlotWidget(QWidget):
         toolpath = self.toolpath
         if self._origin_text is not None:
             self._origin_text.set_text('   ' + origin_label(self.analysis, self.live_max_line))
-        done = set(range(self._moves_reached()))
-
-        for i in self._done_moves - done:
-            self._drop(('move', i))
-        for i in sorted(done - self._done_moves):
-            self._put(('move', i), self._draw_move(toolpath.moves[i]))
-        self._done_moves = done
-        if self._ahead_for != done:
-            self._sync_ahead(done)
+        reached = self._moves_reached()
+        self._sync_made(reached)
+        if self._ahead_for != reached:
+            self._sync_ahead(reached)
 
         # Compensated paths (G41/G42): where the nose centre runs. Dashed, and
         # filed under their line only.
-        comp = PATH_COLOURS['comp']
-        for i, item in enumerate(toolpath.compensated):
-            key = ('comp', i)
-            if self._shown(item.line) and key not in self._scene:
-                if isinstance(item, Arc):
-                    drawn = [self._draw_arc(item, color=comp, linewidth=1.2,
-                                            linestyle='--', alpha=0.9, zorder=3)]
-                else:
-                    (x1, z1), (x2, z2) = item.start, item.end
-                    drawn = self.ax.plot([z1, z2], [x1, x2], color=comp, linewidth=1.2,
-                                         linestyle='--', alpha=0.9, zorder=3)
-                self._put(key, drawn)
-            elif not self._shown(item.line) and key in self._scene:
-                self._drop(key)
+        comp = dict(color=PATH_COLOURS['comp'], linewidth=1.2, linestyle='--', alpha=0.9, zorder=3)
+        self._sync_several('comp', toolpath.compensated,
+                           [self._shown(item.line) for item in toolpath.compensated],
+                           lambda item: self._draw_one(item, comp),
+                           lambda items: [self._draw_many(items, comp)])
 
         # Collisions. A straight one is a move of the toolpath itself, so it
         # appears with that move; on an arc it is the span that enters the
         # chuck, [start, end, line], shown with its line.
-        for i, hit in enumerate(self._collisions):
-            if isinstance(hit, Move):
-                (x1, z1), (x2, z2), line = hit.start, hit.end, hit.line
-            else:
-                (x1, z1), (x2, z2), line = hit
+        shown = []
+        for hit in self._collisions:
             move = self._move_of.get(id(hit))
-            show = (move in done) if move is not None else self._shown(line)
-            key = ('collision', i)
-            if show and key not in self._scene:
-                self._put(key, self.ax.plot([z1, z2], [x1, x2],
-                                            color=PATH_COLOURS['collision'], linewidth=3,
-                                            marker=None if isinstance(hit, Move) else 'x', markersize=9,
-                                            markeredgewidth=2.5, markevery=[0],
-                                            alpha=0.85, zorder=5, label='Collision!'))
-            elif not show and key in self._scene:
-                self._drop(key)
+            line = hit.line if isinstance(hit, Move) else hit[2]
+            shown.append(move < reached if move is not None else self._shown(line))
+        self._sync_several('collision', self._collisions, shown,
+                           self._draw_collision, self._draw_collisions)
 
         shown = [tc for tc in toolpath.tool_changes if self._shown(tc.line)]
         if self._tools_shown != [tc.line for tc in shown]:
@@ -424,37 +451,113 @@ class ToolpathPlotWidget(QWidget):
 
         self._sync_stock()
 
-    def _draw_move(self, move) -> list:
-        """The artists of one move made: a line of its own, or an arc."""
+    def _sync_made(self, reached):
+        """The moves made: a bundle of the many, and the last few on their own."""
+        if not self._bundled <= reached <= self._bundled + SINGLY:
+            for i in range(self._bundled, self._made):
+                self._drop(('move', i))
+            self._drop('made')
+            self._bundled = self._made = reached if reached > SINGLY else 0
+            self._put('made', self._draw_bundle(self.toolpath.moves[:self._bundled]))
+        for i in range(reached, self._made):
+            self._drop(('move', i))
+        for i in range(self._made, reached):
+            self._put(('move', i), self._draw_move(self.toolpath.moves[i]))
+        self._made = reached
+
+    def _sync_several(self, name, items, shown, draw, draw_many):
+        """Shows the items of a list that the playback has reached, each on its
+        own, or all in one where there are many."""
+        shown = [i for i, is_shown in enumerate(shown) if is_shown]
+        before = self._several.get(name, [])
+        if shown == before:
+            return
+        self._several[name] = shown
+        if len(shown) > SINGLY or len(before) > SINGLY:
+            for key in [(name, i) for i in before] + [name]:
+                self._drop(key)
+            before = []
+        if len(shown) > SINGLY:
+            self._put(name, draw_many([items[i] for i in shown]))
+            return
+        for i in set(before).difference(shown):
+            self._drop((name, i))
+        for i in sorted(set(shown).difference(before)):
+            self._put((name, i), draw(items[i]))
+
+    def _style_of(self, move) -> dict:
+        """How a move made is drawn, on its own and in a bundle alike."""
         colour = self._colour_of(move)
         if isinstance(move, Arc):
-            return [self._draw_arc(move, color=colour, linewidth=1.6, zorder=2)]
-        if move.start == move.end:
-            return []       # the tool turns up here; where it came from is not known
-        (x1, z1), (x2, z2) = move.start, move.end
-        kind = move.purpose
-        if kind == 'rapid':
-            return self.ax.plot([z1, z2], [x1, x2], color=colour, linewidth=0.9,
-                                linestyle=(0, (1.5, 2.5)), alpha=0.8, zorder=1)
+            return dict(color=colour, linewidth=1.6, zorder=2)
+        if move.purpose == 'rapid':
+            return dict(color=colour, linewidth=0.9, linestyle=(0, (1.5, 2.5)), alpha=0.8, zorder=1)
         # Thread passes run along Z like turning; the colour is what makes
         # them read as a thread. The finishing run lies a fraction of a
         # millimetre off the roughing, so it is drawn over it in a colour of
         # its own.
-        zorder = {'cut': 2, 'thread': 2.4, 'finish': 2.5}[kind]
-        return self.ax.plot([z1, z2], [x1, x2], color=colour, linewidth=1.6,
-                            zorder=zorder, solid_capstyle='round')
+        zorder = {'cut': 2, 'thread': 2.4, 'finish': 2.5}[move.purpose]
+        return dict(color=colour, linewidth=1.6, zorder=zorder, capstyle='round')
 
-    def _sync_ahead(self, done):
-        """The moves not made yet, faint, so the program ahead stays in view.
+    def _draw_one(self, move, style) -> list:
+        """The artists of one move: a line of its own, or an arc."""
+        if isinstance(move, Arc):
+            return [self._draw_arc(move, **style)]
+        if move.start == move.end:
+            return []       # the tool turns up here; where it came from is not known
+        style = dict(style)
+        cap = style.pop('capstyle', None)
+        (x1, z1), (x2, z2) = move.start, move.end
+        return self.ax.plot([z1, z2], [x1, x2], **style,
+                            **({'solid_capstyle': cap} if cap else {}))
 
-        One collection per line style rather than a line each: every move
-        that has been made is a line of its own, and only those.
-        """
+    def _draw_many(self, moves, style):
+        """The same moves as one artist."""
+        paths = [[(z, x) for x, z in (sample_arc(move, MADE_ARC_CHORDS) if isinstance(move, Arc)
+                                      else (move.start, move.end))]
+                 for move in moves if isinstance(move, Arc) or move.start != move.end]
+        style = {'colors' if name == 'color' else name: value for name, value in style.items()}
+        return self.ax.add_collection(LineCollection(paths, **style), autolim=False)
+
+    def _draw_move(self, move) -> list:
+        return self._draw_one(move, self._style_of(move))
+
+    def _draw_bundle(self, moves) -> list:
+        """One collection for all the moves that are drawn alike."""
+        groups = {}
+        for move in moves:
+            key = self._colour_of(move), 'arc' if isinstance(move, Arc) else move.purpose
+            groups.setdefault(key, []).append(move)
+        return [self._draw_many(group, self._style_of(group[0])) for group in groups.values()]
+
+    COLLISION = dict(color=PATH_COLOURS['collision'], alpha=0.85, zorder=5)
+
+    def _draw_collision(self, hit) -> list:
+        whole = isinstance(hit, Move)
+        (x1, z1), (x2, z2) = (hit.start, hit.end) if whole else hit[:2]
+        return self.ax.plot([z1, z2], [x1, x2], linewidth=3, marker=None if whole else 'x',
+                            markersize=9, markeredgewidth=2.5, markevery=[0],
+                            label='Collision!', **self.COLLISION)
+
+    def _draw_collisions(self, hits) -> list:
+        """The same as one collection, and the crosses where a span starts."""
+        ends = [(hit.start, hit.end) if isinstance(hit, Move) else hit[:2] for hit in hits]
+        crosses = [hit[0] for hit in hits if not isinstance(hit, Move)]
+        style = dict(self.COLLISION)
+        drawn = [self.ax.add_collection(LineCollection(
+            [((z1, x1), (z2, x2)) for (x1, z1), (x2, z2) in ends], colors=style.pop('color'),
+            linewidths=3, capstyle='projecting', label='Collision!', **style), autolim=False)]
+        if crosses:
+            drawn += self.ax.plot([z for _x, z in crosses], [x for x, _z in crosses],
+                                  linestyle='none', marker='x', markersize=9,
+                                  markeredgewidth=2.5, **self.COLLISION)
+        return drawn
+
+    def _sync_ahead(self, reached):
+        """The moves not made yet, faint, so the program ahead stays in view."""
         self._drop('ahead')
         styles = {'solid': ([], []), 'dotted': ([], [])}  # segments, colours
-        for i, move in enumerate(self.toolpath.moves):
-            if i in done:
-                continue
+        for move in self.toolpath.moves[reached:]:
             segments = self._segments_of(move)
             target = styles['dotted' if move.purpose == 'rapid' else 'solid']
             target[0].extend(segments)
@@ -466,7 +569,7 @@ class ToolpathPlotWidget(QWidget):
                     linewidths=0.8 if style == 'dotted' else 1.0,
                     linestyles=(0, (1.5, 2.5)) if style == 'dotted' else 'solid'),
                     autolim=False)])
-        self._ahead_for = set(done)
+        self._ahead_for = reached
 
     def _sync_stock(self):
         """The material left at this point of the playback, redrawn when it changed."""
@@ -504,8 +607,10 @@ class ToolpathPlotWidget(QWidget):
                     bounds, self._last_xlim, self._last_ylim)
         self._apply_view()
 
-    def set_analysis(self, analysis: ProgramAnalysis):
-        """Load a completed snapshot and start with the entire path visible."""
+    def set_analysis(self, analysis: ProgramAnalysis, data: PlotData | None = None):
+        """Load a completed snapshot and start with the entire path visible.
+        data: what was worked out for it already."""
+        data = data or PlotData(analysis)
         self.live_max_line = None
         self.live_step = None
         self.analysis = analysis
@@ -516,7 +621,7 @@ class ToolpathPlotWidget(QWidget):
             notices.append(analysis.limit.message)
         if analysis.chuck_z is None:
             notices.append(CHUCK_UNCONFIGURED)
-        hits = material_hits(analysis)
+        hits = data.hits
         if hits:
             first = hits[0].diagnostic
             more = f" ({len(hits) - 1} more, Ctrl+L lists them.)" if len(hits) > 1 else ""
@@ -526,12 +631,11 @@ class ToolpathPlotWidget(QWidget):
         self.toolpath = analysis.toolpath
         self._collisions = (*analysis.collisions, *([hit.start, hit.end, hit.line] for hit in hits
                                                     if hit.diagnostic.severity == ERROR))
-        self.playback = PlaybackIndex(self.toolpath)
+        self.playback = data.playback
         # Straight collisions refer to the original move by identity.
         self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)
                          if isinstance(move, Move)}
-        self._stock_playback = StockPlayback(self.toolpath, self.analysis.tool_items,
-                                             changes=self.playback.tools)
+        self._stock_playback = data.stock
         self._drill_lines = self._lines_drilled()
 
         self._redraw()
@@ -546,7 +650,7 @@ class ToolpathPlotWidget(QWidget):
         self._draw_scene()
         self._fit_view()
         self._update_motion()
-        self.canvas.draw_idle()
+        self._render_scene()    # a full draw where the static layer is gone
 
     # --- rendering the layers ----------------------------------------------
 
@@ -656,7 +760,7 @@ class ToolpathPlotWidget(QWidget):
         if glide_ms <= 0:
             return
         i = self._current_move()
-        if i is None or i in self._done_moves or self.toolpath.moves[i].line != self.live_max_line:
+        if i is None or i < self._made or self.toolpath.moves[i].line != self.live_max_line:
             return
         points = self._points_of(self.toolpath.moves[i])
         # Length as drawn on a lathe: X is a diameter, so it counts half.
@@ -826,9 +930,10 @@ class ToolpathPlotWidget(QWidget):
     def _lines_drilled(self) -> frozenset:
         """The lines whose cuts a drill makes, so they get the drill's colour."""
         tools = self.analysis.tool_items
-        return frozenset(move.line for move in self.toolpath.moves
-                         if isinstance(move, Move) and move.purpose == 'cut'
-                         and body_for(tools.get(self.playback.tools.at(move.line))).kind == 'drill')
+        lines = {move.line for move in self.toolpath.moves
+                 if isinstance(move, Move) and move.purpose == 'cut'}
+        return frozenset(line for line in lines
+                         if body_for(tools.get(self.playback.tools.at(line))).kind == 'drill')
 
     def _on_mouse_release(self, event):
         """Mouse release event"""
@@ -972,6 +1077,9 @@ class ToolpathPlotWidget(QWidget):
 class GCodePlotterWidget(ToolpathPlotWidget):
     """Adapt the editor's configured source and tool library to the snapshot view."""
 
+    # An update that was asked for is done, or turned out to change nothing.
+    caught_up = pyqtSignal()
+
     def __init__(self, colors: dict, chuck_z: float | None = None,
                  chuck_diameter: float = None, parent=None, *,
                  tools=None, tools_available: bool | None = None, control: Control | None = None,
@@ -982,9 +1090,9 @@ class GCodePlotterWidget(ToolpathPlotWidget):
         self.session = session or EditorAnalysis(control, Chuck(chuck_z, chuck_diameter),
                                                  tools=tools, tools_available=tools_available)
         super().set_analysis(self.session.current)
-        self.update_timer = QTimer(self)
-        self.update_timer.setSingleShot(True)
-        self.update_timer.timeout.connect(self._do_update)
+        self._update = AfterPause(self._work_out, lambda: (self.session.work(),),
+                                  REDRAW_DELAY_MS, self)
+        self._update.done.connect(self._take_over)
 
     @property
     def parser(self):
@@ -999,30 +1107,56 @@ class GCodePlotterWidget(ToolpathPlotWidget):
         self.session.source = code
 
     def update_plot(self):
-        """Debounce editor changes."""
-        self.update_timer.start(150)
+        """Follow the editor once the typing pauses, without holding it up."""
+        self._update.changed()
+
+    def is_behind(self) -> bool:
+        """The picture is of the program before a change."""
+        return self._update.behind
+
+    @staticmethod
+    def _work_out(work):
+        """In the thread pool: the program read, and what its picture needs."""
+        if work is None:
+            return None
+        analysis, parser = work()
+        try:
+            return analysis, parser, PlotData(analysis)
+        except Exception as error:
+            analysis = replace(analysis, toolpath=Toolpath(), collisions=(),
+                               parse_error=f"{type(error).__name__}: {error}")
+            return analysis, parser, PlotData(analysis)
+
+    def _take_over(self, result):
+        if result is not None:
+            analysis, parser, data = result
+            self.session.adopt(analysis, parser)
+            super().set_analysis(analysis, data)
+        self.caught_up.emit()
 
     def shutdown(self):
-        self.update_timer.stop()
+        self._update.settled()
         super().shutdown()
 
-    def set_analysis(self, analysis: ProgramAnalysis):
+    def set_analysis(self, analysis: ProgramAnalysis, data: PlotData | None = None):
         """A supplied snapshot owns its tool data and may use a different dialect."""
-        self.update_timer.stop()
+        self._update.settled()
         self.session.load(analysis)
-        super().set_analysis(analysis)
+        super().set_analysis(analysis, data)
+        self.caught_up.emit()
+
+    def _show(self, analysis):
+        """Here and now, instead of what the thread pool may be working on."""
+        self._update.settled()
+        if self.analysis is not analysis:
+            super().set_analysis(analysis)
+        self.caught_up.emit()
 
     def _do_update(self):
-        self.update_timer.stop()
-        analysis = self.session.refresh()
-        if self.analysis is not analysis:
-            super().set_analysis(analysis)
+        self._show(self.session.refresh())
 
     def set_tools(self, tools: dict, *, available: bool | None = None):
-        self.update_timer.stop()
-        analysis = self.session.set_tools(tools, available)
-        if self.analysis is not analysis:
-            super().set_analysis(analysis)
+        self._show(self.session.set_tools(tools, available))
 
     def set_gcode(self, gcode: str):
         """Set source and refresh immediately."""

@@ -316,8 +316,9 @@ class StockPlayback:
         self.stock = toolpath.stock
         if changes is None:
             changes = ToolChangeIndex(toolpath)
-        self._moves = [self._move(move, body_for(tools.get(changes.at(move.line))))
-                       for move in toolpath.moves]
+        bodies = {number: body_for(tools.get(number))
+                  for number in {0, *(change.tool for change in toolpath.tool_changes)}}
+        self._moves = [self._move(move, bodies[changes.at(move.line)]) for move in toolpath.moves]
         self._model = None
         self._applied = 0
 

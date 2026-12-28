@@ -1241,10 +1241,9 @@ class LiveCheckTests(PanelCase):
 
     def settle(self):
         """Until the check has caught up with the program."""
-        check = self.win.live_check
         for _ in range(500):
             QTest.qWait(10)
-            if check._running is None and not check._timer.isActive():
+            if not self.win.live_check.behind:
                 return
         self.fail("the check never came to an end")
 
@@ -1287,6 +1286,30 @@ class LiveCheckTests(PanelCase):
         with mock.patch.object(self.win.linter, "run_all") as lint:
             QTest.qWait(100)
         lint.assert_not_called()
+
+    def test_it_reads_the_program_the_plot_was_made_from(self):
+        # By itself it would work out the path and the material a second time.
+        self.put(self.CLEAN)
+        with mock.patch.object(self.win.linter, "run_all", wraps=self.win.linter.run_all) as lint, \
+                mock.patch.object(self.module, "CHECK_DELAY_MS", 0):
+            for end in ("(A)", "(AB)", "(ABC)"):
+                self.win.editor.setPlainText(self.CLEAN + end)
+                self.assertTrue(self.win.plotter.is_behind())
+                self.settle()
+                (code,), given = lint.call_args
+                self.assertEqual(code, self.CLEAN + end)
+                self.assertIs(given["parsed"], self.win.plotter.analysis)
+                self.assertEqual(given["parsed"].source, code)
+        self.assertEqual(lint.call_count, 3)
+
+    def test_an_error_in_a_rule_is_a_finding_and_not_a_clean_program(self):
+        with mock.patch.object(self.win.linter, "run_all", side_effect=ValueError("half a word")):
+            self.put(self.CLEAN)
+        (finding,) = self.win.findings.findings
+        self.assertEqual((finding.severity, finding.rule), ("ERROR", "CHECK_FAILED"))
+        self.assertIn("half a word", finding.message)
+        self.put(self.CLEAN + "(AGAIN)")
+        self.assertIn("no findings", self.win.findings.state.text())
 
     def test_a_click_goes_to_the_word_in_the_program(self):
         lines = ["(ü😀)", "N10 G00 X10. Z2."]

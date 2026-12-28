@@ -233,11 +233,14 @@ def _find_hits(analysis) -> tuple[MaterialHit, ...]:
     blank = _Blank(path.stock)
     changes = ToolChangeIndex(path)
     found, told = [], set()
+    shapes = {}
     for move in path.moves:
         change = changes.change_at(move.line)
         number = change.tool if change else 0
         tool = analysis.tool_items.get(number)
-        body, tap = body_for(tool), tap_thread(tool)
+        if number not in shapes:
+            shapes[number] = body_for(tool), tap_thread(tool)
+        body, tap = shapes[number]
         call = (change.line if change else 0, number)
         rapid = move.purpose == "rapid"
         if rapid and move.line not in told:

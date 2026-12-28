@@ -17,7 +17,7 @@ from vibe_cnc.settings_manager import SettingsManager
 from vibe_cnc.tool_model import ToolModel
 from vibe_cnc.macro_model import MacroModel
 from vibe_cnc.gcode_highlighter import GCodeHighlighter, GCodeEditor, TitlePanel
-from vibe_cnc.diagnostics import blocking, errors, summary
+from vibe_cnc.diagnostics import ERROR, Diagnostic, blocking, errors, summary
 from vibe_cnc.lint_engine import LintEngine
 from vibe_cnc.chuck import CHUCK_UNCONFIGURED, Chuck
 from vibe_cnc.editor_analysis import EditorAnalysis
@@ -33,7 +33,7 @@ from vibe_cnc.gcode_plotter import GCodePlotterWidget
 from vibe_cnc.gcode_completer import install_completer
 from vibe_cnc.fold_panel import FoldPanel, FoldSplitter
 from vibe_cnc.findings_panel import FindingsPanel
-from vibe_cnc.live_check import LiveCheck
+from vibe_cnc.after_pause import AfterPause
 from vibe_cnc.dro_panel import DroPanel
 from vibe_cnc.timeline import Timeline
 from vibe_cnc.playback import PlaybackController, PlaybackFrame
@@ -178,10 +178,14 @@ class Main(QMainWindow):
         self.editor_analysis = EditorAnalysis(self.control, chuck, tools=model.tool_data,
                                              tools_available=model.tools_available)
         self.plotter = GCodePlotterWidget(self.cfg_colors, session=self.editor_analysis)
-        self.live_check = LiveCheck(
-            self._lint, lambda: (self.editor.toPlainText(), self.editor_analysis.lint_input()),
+        # The linter reads the program the plot was made from, so it waits for
+        # it: by itself it would work out the same things a second time.
+        self.live_check = AfterPause(
+            self._lint, lambda: None if self.plotter.is_behind() else
+            (self.editor.toPlainText(), self.editor_analysis.lint_input()),
             CHECK_DELAY_MS, self)
-        self.live_check.checked.connect(self._show_findings)
+        self.live_check.done.connect(self._show_findings)
+        self.plotter.caught_up.connect(self.live_check.ready)
         # The position display above the picture, the timeline below it.
         self.dro = DroPanel(self.cfg_colors, tool_format=self.control.tool_format,
                             readout_state=self.control.profile.readout_state)
@@ -1058,7 +1062,16 @@ class Main(QMainWindow):
     # --- Lint ---
     def _lint(self, code, parsed):
         """None for an empty editor: a missing header is no fault of no program."""
-        return self.linter.run_all(code, parsed=parsed) if code.strip() else None
+        if not code.strip():
+            return None
+        try:
+            return self.linter.run_all(code, parsed=parsed)
+        except Exception as error:
+            # Half a word can be typed at any time. Whatever that does to a
+            # rule, it must not look like a program without findings.
+            return [Diagnostic(1, ERROR, "CHECK_FAILED",
+                               f"The check stopped with an error ({type(error).__name__}: {error}). "
+                               "This program is not checked.")]
 
     def _show_findings(self, findings):
         """In the list and at the line numbers; those are red for errors and warnings only."""
@@ -1262,7 +1275,7 @@ class Main(QMainWindow):
             e.ignore()
             return
         self._save_state()
-        self.live_check.stop()
+        self.live_check.settled()
         self.recovery_timer.stop()
         if self.recovery is not None:
             self.recovery.close()
