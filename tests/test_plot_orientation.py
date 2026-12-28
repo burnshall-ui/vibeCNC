@@ -14,7 +14,6 @@ import unittest
 
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
-import matplotlib.patches as patches
 import matplotlib.lines as lines
 from matplotlib.colors import to_hex
 
@@ -122,7 +121,7 @@ class PlotOrientationTests(unittest.TestCase):
     def test_arcs_land_on_their_programmed_endpoints(self):
         widget = self.plotter(ARCS)
         machine = paths_of(GCodeParser(chuck_z=-1000.0), ARCS)["arc"]
-        drawn = [p for p in widget.ax.patches if isinstance(p, patches.Arc)]
+        drawn = [p for p in widget.ax.patches if p.get_gid() == 'arc']
 
         self.assertEqual(len(drawn), len(machine))
         for arc, patch in zip(machine, drawn):
@@ -138,22 +137,40 @@ class PlotOrientationTests(unittest.TestCase):
         widget = self.plotter(ARCS)
         machine = [move for move in GCodeParser(chuck_z=-1000.0).parse(ARCS).moves
                    if isinstance(move, Arc)]
-        drawn = [p for p in widget.ax.patches if isinstance(p, patches.Arc)]
+        drawn = [p for p in widget.ax.patches if p.get_gid() == 'arc']
 
         for arc, patch in zip(machine, drawn):
-            self.assertAlmostEqual(self._span(patch), arc_sweep(arc), delta=0.5)
+            self.assertAlmostEqual(self._span(patch, arc), arc_sweep(arc), delta=0.5)
 
     def test_a_full_circle_still_covers_a_whole_turn(self):
         widget = self.plotter("G00 X50. Z-30.\nG02 I0. K-10.")
-        drawn = [p for p in widget.ax.patches if isinstance(p, patches.Arc)]
+        drawn = [p for p in widget.ax.patches if p.get_gid() == 'arc']
 
         self.assertEqual(len(drawn), 1)
-        self.assertAlmostEqual(self._span(drawn[0]), 360.0, delta=0.5)
+        self.assertAlmostEqual(self._span(drawn[0], widget.toolpath.moves[-1]), 360.0, delta=0.5)
 
     def test_full_circle_from_an_oblique_start_is_drawn_as_a_whole_turn(self):
         widget = self.plotter("G00 X48. Z-17.\nG02 I-4. K-3.")
-        arc, = [p for p in widget.ax.patches if isinstance(p, patches.Arc)]
-        self.assertAlmostEqual(self._span(arc), 360., delta=0.5)
+        arc, = [p for p in widget.ax.patches if p.get_gid() == 'arc']
+        self.assertAlmostEqual(self._span(arc, widget.toolpath.moves[-1]), 360., delta=0.5)
+
+    def test_a_slanting_arc_ends_where_it_is_programmed_once_it_is_drawn(self):
+        # matplotlib's own Arc patch passed the tests above and was then drawn
+        # too long: it converts the angles again while drawing.
+        for code in ("G00 X60. Z0.\nG03 X60. Z-20. R12.", "G00 X60. Z0.\nG02 X60. Z-20. R25.",
+                     "G00 X40. Z0.\nG03 X52. Z-9. R11."):
+            with self.subTest(code=code):
+                widget = self.plotter(code)
+                widget.resize(500, 400)
+                widget.canvas.draw()
+                arc = widget.toolpath.moves[-1]
+                patch, = [p for p in widget.ax.patches if p.get_gid() == 'arc']
+                drawn = patch.get_path().vertices
+                for z, x in (drawn[0], drawn[-1]):
+                    self.assertTrue(any(math.isclose(z, end[1], abs_tol=1e-6)
+                                        and math.isclose(x, end[0], abs_tol=1e-6)
+                                        for end in (arc.start, arc.end)), (z, x))
+                self.assertLessEqual(self._span(patch, arc), 180.)
 
     def test_missing_face_has_a_notice_and_no_hatched_collision_zone(self):
         widget = self.plotter(ARCS, chuck_z=None, chuck_diameter=200.)
@@ -188,9 +205,10 @@ class PlotOrientationTests(unittest.TestCase):
         return (round(float(point[0]), 4), round(float(point[1]), 4))
 
     @staticmethod
-    def _span(patch):
-        verts = patch.get_path().vertices
-        angles = [math.degrees(math.atan2(y, x)) % 360 for x, y in verts]
+    def _span(patch, arc):
+        """The turn of the drawn curve around the arc's centre, X halved."""
+        (cx, cz), verts = arc.centre, patch.get_path().vertices
+        angles = [math.degrees(math.atan2((x - cx) / 2, z - cz)) % 360 for z, x in verts]
         return sum((b - a) % 360 for a, b in zip(angles, angles[1:]))
 
 
@@ -879,7 +897,7 @@ class PlotPlaybackTests(unittest.TestCase):
                        for ln in widget.ax.lines if len(ln.get_xdata()) == 2)
         ahead = sorted(len(c.get_segments()) for c in widget.ax.collections
                        if c.get_alpha() == GHOST_ALPHA)
-        arcs = len([p for p in widget.ax.patches if isinstance(p, patches.Arc)])
+        arcs = len([p for p in widget.ax.patches if p.get_gid() == 'arc'])
         return drawn, ahead, arcs
 
     def test_stepping_there_draws_what_a_fresh_picture_would(self):

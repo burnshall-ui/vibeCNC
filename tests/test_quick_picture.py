@@ -6,7 +6,6 @@ from unittest import mock
 
 import numpy as np
 from matplotlib.collections import LineCollection
-from matplotlib.patches import Arc
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -78,8 +77,7 @@ class QuickPictureTests(unittest.TestCase):
         self.assertGreater(len(bundled._collisions), 3)
         self.assertTrue(bundled.toolpath.compensated)
         self.assertLess(len(bundled.ax.lines), 60)
-        self.assertFalse([patch for patch in bundled.ax.patches if isinstance(patch, Arc)
-                          and patch in bundled._scene['made']])
+        self.assertTrue(all(isinstance(artist, LineCollection) for artist in bundled._scene['made']))
         for limit in (10**6, 0):        # each on its own; everything in bundles
             with self.subTest(limit=limit), mock.patch.object(gcode_plotter, "SINGLY", limit):
                 other = self.plotter(PART)
@@ -90,6 +88,24 @@ class QuickPictureTests(unittest.TestCase):
                         widget.set_live_step(CALL, step)
                     self.assertSamePicture(bundled, other, 40)
                 bundled.clear_live_max_line()
+
+    # A ball race roughed to and fro: arcs that end at any angle.
+    RACE = ("T0101\nG00 X110. Z-27.7\nG01 X105. F0.35\nG03 Z-8.3 R20.825\nG02 Z-27.7 R14.904\n"
+            "G03 Z-8.3 R12.25\nG02 Z-27.7 R10.903\nG03 Z-8.3 R9.7\nG00 X130.")
+
+    def test_slanting_arcs_are_the_same_curve_in_a_bundle_and_on_their_own(self):
+        # The bundle goes through points of the arc, a move of its own is a
+        # curve. They differed by several millimetres at the ends.
+        singly = self.plotter(self.RACE)
+        self.assertEqual(singly._bundled, 0)
+        with mock.patch.object(gcode_plotter, "SINGLY", 0):
+            bundled = self.plotter(self.RACE)
+        self.assertGreater(bundled._bundled, 0)
+        for widget in (singly, bundled):
+            widget._last_xlim, widget._last_ylim = (-32., -4.), (80., 112.)
+            widget._apply_view()
+            widget.canvas.draw()
+        self.assertSamePicture(singly, bundled, 60)
 
     def test_a_playback_through_the_bundles_shows_every_move_once(self):
         widget = self.plotter(PART, shown=False)

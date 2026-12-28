@@ -11,9 +11,9 @@ import unittest
 try:
     import matplotlib
     matplotlib.use("Agg")
-    import matplotlib.patches as patches
+    from matplotlib.path import Path
 except ImportError:  # pragma: no cover - covered by the GUI-free suite instead
-    patches = None
+    Path = None
 
 from vibe_cnc.arc_geometry import arc_sweep, arc_thetas
 from vibe_cnc.ir import Arc
@@ -21,12 +21,12 @@ from vibe_cnc.ir import Arc
 
 def drawn_span(theta1, theta2):
     """Degrees actually swept by the patch, measured from its own vertices."""
-    path = patches.Arc((0, 0), 2, 2, angle=0, theta1=theta1, theta2=theta2).get_path()
+    path = Path.arc(theta1, theta2)
     angles = [math.degrees(math.atan2(y, x)) % 360 for x, y in path.vertices]
     return sum((b - a) % 360 for a, b in zip(angles, angles[1:]))
 
 
-@unittest.skipIf(patches is None, "matplotlib not installed")
+@unittest.skipIf(Path is None, "matplotlib not installed")
 class ArcRenderingTests(unittest.TestCase):
     @staticmethod
     def quarter(cw):

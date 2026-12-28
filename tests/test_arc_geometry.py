@@ -76,7 +76,9 @@ class NoSecondCopyTests(unittest.TestCase):
         with open(self.SOURCE, "r", encoding="utf-8") as handle:
             source = handle.read()
 
-        self.assertEqual(source.count("patches.Arc("), 1)
+        self.assertEqual(source.count("Path.arc("), 1)
+        # It bends the angles of an ellipse while drawing, see _draw_arc.
+        self.assertNotIn("patches.Arc(", source)
         self.assertNotIn("atan2", source)
         # Two kinds of arc (programmed and compensated), drawn by one call.
         # It was four while the full update and the live redraw each carried

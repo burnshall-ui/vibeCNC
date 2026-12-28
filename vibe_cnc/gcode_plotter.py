@@ -313,12 +313,14 @@ class ToolpathPlotWidget(QWidget):
     def _draw_arc(self, arc, **style):
         """Draws one parsed G02/G03 arc onto the current axes.
 
-        The ellipse is 4*radius wide and 2*radius high because X is a diameter
-        and Z is not. At exactly that squash the parameter angle equals the
-        real angle in radius space, which is what arc_thetas returns.
+        A circle in radius space, twice as high as wide because X is a diameter
+        and Z is not: the points of the round arc are moved, and its angles stay
+        what arc_thetas returns. matplotlib's Arc patch is no help here. For
+        an ellipse it converts the angles once more while drawing, and every
+        arc that did not end at a quarter turn ran past its end point.
         """
-        # A patch can start a full turn at zero. At an oblique angle,
-        # subtracting 360 again can leave a tiny positive sweep instead.
+        # A full turn can start at zero. At an oblique angle, subtracting 360
+        # again can leave a tiny positive sweep instead.
         theta1, theta2 = (0., 360.) if is_full_circle(arc) else arc_thetas(arc)
         radius = arc.radius
         cx, cz = arc.centre
@@ -326,9 +328,10 @@ class ToolpathPlotWidget(QWidget):
         # rotation: a point at angle t in (radius, Z) sits at 90 - t in (Z,
         # diameter). Hence the swapped, mirrored pair -- matplotlib always
         # sweeps counter-clockwise from the first angle to the second.
-        return self.ax.add_patch(patches.Arc((cz, cx), 2 * radius, 4 * radius,
-                                             angle=0, theta1=90.0 - theta2,
-                                             theta2=90.0 - theta1, **style))
+        round_arc = Path.arc(90.0 - theta2, 90.0 - theta1)
+        points = round_arc.vertices * (radius, 2 * radius) + (cz, cx)
+        return self.ax.add_patch(patches.PathPatch(Path(points, round_arc.codes), fill=False,
+                                                   gid='arc', **style))
 
     @staticmethod
     def _kind_of(move) -> str:
