@@ -132,12 +132,22 @@ class FindReplaceDialog(QDialog):
         if not search_text:
             return
 
+        # Ask the search itself whether the selection is a match. Comparing
+        # the text left G01 alone when the search, which ignores case unless
+        # told otherwise, had found it for "g01".
+        flags = QTextDocument.FindFlag(0)
+        if self.case_sensitive.isChecked():
+            flags |= QTextDocument.FindFlag.FindCaseSensitively
+        if self.whole_words.isChecked():
+            flags |= QTextDocument.FindFlag.FindWholeWords
+
         cursor = self.editor.textCursor()
-        if cursor.hasSelection() and cursor.selectedText() == search_text:
+        match = self.editor.document().find(search_text, cursor.selectionStart(), flags)
+        if (cursor.hasSelection() and not match.isNull()
+                and match.selectionStart() == cursor.selectionStart()
+                and match.selectionEnd() == cursor.selectionEnd()):
             cursor.insertText(replace_text)
-            self.find_next()
-        else:
-            self.find_next()
+        self.find_next()
 
     def replace_all(self):
         search_text = self.find_input.text()

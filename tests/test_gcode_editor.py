@@ -9,6 +9,7 @@ from inside textChanged instead leaves Qt's undo unable to undo anything, so
 whatever else needs fixing -- a loaded file, a paste -- is fixed just after it.
 """
 import unittest
+from unittest.mock import patch
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QTextCursor, QTextDocument
@@ -19,6 +20,39 @@ from vibe_cnc.gcode_highlighter import GCodeEditor, GCodeHighlighter
 
 COLORS = {'CRT_GREEN': '#6CFF6C', 'CRT_GREEN_DIM': '#4ACF4A', 'FANUC_YELLOW': '#FFC800',
           'CYAN': '#56D6FF', 'BG_DARK': '#1A1A1A', 'WHITE': '#EDEDED'}
+
+
+class ReplaceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def replace(self, program, search, new, times, *, case=False, whole=False):
+        from vibe_cnc.dialogs.find_replace import FindReplaceDialog
+        editor = GCodeEditor(COLORS)
+        self.addCleanup(editor.deleteLater)
+        editor.setPlainText(program)
+        dialog = FindReplaceDialog(editor)
+        self.addCleanup(dialog.deleteLater)
+        dialog.find_input.setText(search)
+        dialog.replace_input.setText(new)
+        dialog.case_sensitive.setChecked(case)
+        dialog.whole_words.setChecked(whole)
+        with patch("vibe_cnc.dialogs.find_replace.QMessageBox.information"):
+            for _ in range(times):
+                dialog.replace_current()
+        return editor.toPlainText()
+
+    def test_what_the_search_finds_is_replaced(self):
+        # The first press finds, every further one replaces and finds the next.
+        for search in ("g01", "G01"):
+            with self.subTest(search=search):
+                self.assertEqual(self.replace("G01 X1.\nG01 X2.\nG01 X3.", search, "G00", 3),
+                                 "G00 X1.\nG00 X2.\nG01 X3.")
+
+    def test_the_options_still_hold(self):
+        self.assertEqual(self.replace("(g01) G01", "g01", "G00", 5, case=True), "(G00) G01")
+        self.assertEqual(self.replace("G010 G01", "G01", "G00", 5, whole=True), "G010 G00")
 
 
 class AutoUppercaseTests(unittest.TestCase):
