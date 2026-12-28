@@ -65,6 +65,18 @@
       "nose_direction": 3
     },
     {
+      "t": 10,
+      "offset": 1,
+      "name": "Kennametal KenTIP Drill 9.6",
+      "type": "drill",
+      "limits": {
+        "vc_max": 100.0,
+        "ap_max": 4.8,
+        "f_max": 0.2
+      },
+      "d_mm": 9.6
+    },
+    {
       "t": 11,
       "offset": 1,
       "name": "DCMT11T308",
