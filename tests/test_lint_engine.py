@@ -1313,8 +1313,7 @@ class TheFaceTests(unittest.TestCase):
 
 class ToolChangeTests(unittest.TestCase):
     """The turret indexes with the tool clear of the part, judged as before
-    M30: in front of the face and of what was cut, or after a G28/G30. From
-    the original dry-run idea (docs/PLAN.md, step D)."""
+    M30: in front of the face and of what was cut, or after a G28/G30."""
 
     CUT = "G00 X40. Z2.\nG01 Z-20. F0.2\n"
 

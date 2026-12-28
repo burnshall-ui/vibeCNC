@@ -6,7 +6,6 @@
 # The data lives in TOML files; what a cycle *does* -- how G71 becomes passes
 # -- stays in the parser. A card that is wrong is reported with its file and
 # the key that is wrong, so a typo in a card cannot pass as data.
-# See docs/PLAN.md, step B.
 import math
 import os
 import tomllib

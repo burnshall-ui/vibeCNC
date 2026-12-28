@@ -25,7 +25,6 @@ def program_codes(text):
 
 class RequestTests(unittest.TestCase):
     def test_a_thread_brings_in_the_g76_card_every_time(self):
-        # The done criterion of step C in docs/PLAN.md.
         first = request_codes("Cut an M20x2.5 thread, 30 mm long.")
         self.assertEqual(first, ["G76"])
         for _ in range(5):

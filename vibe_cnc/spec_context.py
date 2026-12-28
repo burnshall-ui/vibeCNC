@@ -5,7 +5,7 @@
 # and a short sheet of the control's codes. The linter checks against the
 # same cards, so what a model is told and what its code is checked against
 # come from one place. Which cards is decided here, by a plain search, the
-# same for every backend; no tool calling. See docs/PLAN.md, step C.
+# same for every backend; no tool calling.
 import re
 from typing import Iterable, List, Optional, Sequence
 

@@ -161,7 +161,7 @@ remains a separate, explicit copy command.
 default if the key is missing or blank. If startup reports an unknown ID,
 restore the value above. For missing or invalid cycle cards, check the
 [profile files](specs/fanuc_0i_tf/). Adding a folder alone cannot enable
-a new controller. See [controller registration](docs/PLAN.md#b-control-specifications).
+a new controller. See [controller registration](vibe_cnc/controls.py).
 
 ### Machine and shop settings
 
@@ -260,7 +260,6 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
 ## Development
 
 - [Contributing and testing](CONTRIBUTING.md)
-- [Architecture and plans for additional controls](docs/PLAN.md)
 - [Review and generation evals](docs/evals.md)
 
 ## License

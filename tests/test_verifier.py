@@ -22,7 +22,7 @@ SHOP = {
     "protected_m_codes": [62, 63],
 }
 
-# From the G76 card in docs/PLAN.md, with the minimum cut written wrong.
+# Example from the G76 cycle card with the minimum cut written wrong.
 G76_POINT = "G00 X24. Z5.\nG76 P020060 Q0.4 R0.05\nG76 X16.93 Z-30. P1534 Q400 F2.5"
 G76_RIGHT = "G00 X24. Z5.\nG76 P020060 Q100 R0.05\nG76 X16.93 Z-30. P1534 Q400 F2.5"
 

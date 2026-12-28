@@ -3,9 +3,8 @@
 # The parser filed what it found in a dict of lists: segments as [start, end,
 # line], arcs as dicts, and a list of (kind, index, line) to say in which order
 # they came. Every reader had to know those shapes, and nothing checked them.
-# This is the same information as frozen dataclasses, see docs/PLAN.md, step D;
-# GCodeParser.parse() returns it. (The tests that were written against the old
-# shape get it from tests/old_paths.py.)
+# GCodeParser.parse() returns the same information as frozen dataclasses.
+# Tests that use the old shape get it from tests/old_paths.py.
 #
 # X is always a diameter, in mm, as on the control. Nothing in here is a G-code
 # or an M-code -- those are the dialect, and the parser has read them already:
@@ -14,8 +13,7 @@
 # Not in it, on purpose:
 # - the modal state per block (G00, G96, M03 ...), which the position display
 #   shows as the control writes it -- that is dialect, and stays on the parser;
-# - chuck collisions, which are findings about the moves, not moves
-#   (docs/PLAN.md: "collisions are diagnostics");
+# - chuck collisions, which are diagnostics about moves
 # - feed and thread lead. The parser does not follow which F a cycle's moves
 #   run at -- G71's own F for the roughing, the contour's for G70 -- and a
 #   wrong number would be worse than none. They come with whatever first

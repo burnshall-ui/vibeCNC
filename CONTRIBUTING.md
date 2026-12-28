@@ -92,7 +92,7 @@ The AI tests use test doubles. Live model comparisons are separate
 - Test geometry and playback decisions in `test_plot_geometry.py`,
   `test_arc_geometry.py` or `test_playback.py`. Check actual rendering in
   `test_plot_orientation.py` and integration in `test_main_panel.py`.
-- For parser changes, check the [analysis and toolpath contracts](docs/PLAN.md#d-program-analysis-and-toolpaths).
+- For parser changes, check the [analysis and toolpath contracts](vibe_cnc/ir.py).
   Preserve source line numbers, skipped contour rows and the order of
   moves in a cycle.
 

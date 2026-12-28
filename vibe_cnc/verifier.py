@@ -5,7 +5,7 @@
 # The best result is "lint clean": the linter finds nothing it knows about.
 # That is not "verified". The linter knows a handful of rule families and
 # does not see everything a person must; a person still reads every line
-# before it reaches a machine. See docs/PLAN.md, step A.
+# before it reaches a machine.
 import difflib
 import re
 from dataclasses import dataclass

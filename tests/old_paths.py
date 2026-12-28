@@ -4,8 +4,8 @@ Until 2026-11-21 the parser returned a dict of lists: segments as
 [start, end, line] under 'rapid', 'cut', 'finish' and 'thread', arcs as dicts
 under 'arc', the compensated path under 'comp_cut' and 'comp_arc', and
 'order' as (kind, index into that kind, line). The program reads the typed
-toolpath now (vibe_cnc/ir.py, docs/PLAN.md step D); this derives the old
-shape from it, for the tests only, so that what they expect stayed word for
+toolpath now (vibe_cnc/ir.py). This derives the old shape for the tests
+only, so that what they expect stayed word for
 word what it was. tests/test_ir.py checks it against the toolpath. A test
 can move to the toolpath itself whenever it is touched.
 """

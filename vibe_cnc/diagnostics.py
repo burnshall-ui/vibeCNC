@@ -20,7 +20,7 @@ _RANK = {ERROR: 0, WARNING: 1, INFO: 2}
 
 @dataclass(frozen=True)
 class Diagnostic:
-    """One finding. Severity follows the consequence, see docs/PLAN.md:
+    """One finding. Severity follows the consequence.
 
     ERROR    the control alarms, the machine can crash, or a shop safety rule
              breaks;
