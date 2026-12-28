@@ -11,6 +11,7 @@ from .collision import chuck_collision, hits_chuck
 from .compensation import ArcTooTight, CompStep, join_steps, offset_arc, offset_segment
 from .fanuc_arcs import programmed_arc
 from .fanuc_contours import ContourIndex, check_type_one_contour
+from .fanuc_corners import blocks_to_next_move, corner_words, resolve_corner
 from .fanuc_blocks import Block, read_blocks, read_stock
 from .fanuc_support import simulation_limit
 from .fanuc_cycle_calls import CycleCalls
@@ -98,6 +99,10 @@ class GCodeParser:
 
         self.x = 0.0  # Diameter
         self.z = 0.0  # Longitudinal axis
+        # x and z are the programmed point, which the next block counts from.
+        # After a chamfer or a rounding the tool stands past it, here.
+        self._past_corner = None
+        self._last_row = None   # of the contour a reader walks: a corner cannot reach beyond
         self.cycle = None  # Last canned cycle seen (G70-G76), informational
         # Where the program ended: line, the M-code, and the position there.
         # None when the code never ends -- a snippet, or a program that lost
@@ -252,7 +257,12 @@ class GCodeParser:
             return
 
         # Validate before applying any words, including arguments on a macro call.
-        limit = simulation_limit(line, line_num, self.mode)
+        limit = simulation_limit(line, line_num, self.mode, self.comp)
+        if limit is None and corner_words(line, self.mode):
+            # The corner depends on the next move. If that cannot be
+            # followed, neither can this one.
+            for ahead in blocks_to_next_move(self.blocks, line_num, self._last_row)[0]:
+                limit = limit or simulation_limit(ahead, line_num, "G01", self.comp)
         if limit is not None:
             return limit
 
@@ -266,7 +276,7 @@ class GCodeParser:
                     # A partial contour would turn a missing segment into an invented cut.
                     mode = self.mode
                     for row in rows or ():
-                        limit = simulation_limit(self.blocks[row - 1], line_num, mode)
+                        limit = simulation_limit(self.blocks[row - 1], line_num, mode, self.comp)
                         if limit is not None:
                             return limit
                         mode = motion_after(self.blocks[row - 1], mode)
@@ -275,7 +285,7 @@ class GCodeParser:
                     break
 
         if self.state.apply_auxiliary(line, self.tool_format):
-            self._tool_changes.append(ToolChange(line_num, self.tool, (self.x, self.z)))
+            self._tool_changes.append(ToolChange(line_num, self.tool, self._tool_at()))
             tool_info = self.tool_items.get(self.tool, {})
             self.tnr = insert_radius(tool_info)
             self.nose_direction = nose_direction_of(tool_info)
@@ -320,13 +330,14 @@ class GCodeParser:
             return
 
         # Record movement (if position changes)
-        if new_x != self.x or new_z != self.z:
+        words = corner_words(line, self.mode)
+        if new_x != self.x or new_z != self.z or words:
+            start = self._tool_at()
+            self._past_corner = None
             if self.mode == 'G00':
-                self._record_move('rapid', (self.x, self.z), (new_x, new_z), line_num)
+                self._record_move('rapid', start, (new_x, new_z), line_num)
             elif self.mode == 'G01':
-                move = self._record_move('cut', (self.x, self.z), (new_x, new_z), line_num)
-                if self._compensating():
-                    self._compensate(move)
+                self._cut_to(line, words, start, (new_x, new_z))
             elif self.mode in ['G02', 'G03']:
                 self._add_arc(new_x, new_z, has_center, radius, line_num)
             elif self.mode == 'G32':
@@ -336,6 +347,25 @@ class GCodeParser:
             self.z = new_z
             # A rapid under G41 or G42 is the start-up as well.
             self._comp_started = self.comp != 'G40'
+
+    def _tool_at(self):
+        """Where the tool stands: the programmed point, or past its corner."""
+        return self._past_corner or (self.x, self.z)
+
+    def _cut_to(self, line, words, start, target):
+        """One G01, with the chamfer or the rounding at its end."""
+        corner = None
+        if words:
+            _passed, following = blocks_to_next_move(self.blocks, line.line, self._last_row)
+            corner = resolve_corner(line, words, start, target, following, self._warn)
+        cut = self._record_move('cut', start, corner.start if corner else target, line.line)
+        if cut is not None and self._compensating():
+            self._compensate(cut)
+        if corner is not None:
+            self._append_motion(corner.piece)
+            if self._compensating():
+                self._compensate(corner.piece)
+            self._past_corner = corner.end
 
     def _record_move(self, kind, start, end, line_num):
         """Files one straight move under `kind` and checks it against the chuck.
@@ -544,6 +574,10 @@ class GCodeParser:
                              chuck_diameter=self.chuck_diameter, tools=self.tool_items)
         reader.x, reader.z = self.x, self.z
         reader.mode = self.mode
+        # A corner looks at the move after it, but not past the contour: Q
+        # must not be in the middle of one (B-64604EN-1/01, 4.2.8).
+        reader.blocks = self.blocks
+        reader._last_row = rows[-1]
 
         # The first block only brings the tool from the cycle start onto the
         # contour, so the shape begins where that block ends. Counting the
@@ -553,18 +587,22 @@ class GCodeParser:
         for offset in rows:
             seen = len(reader._moves)
             reader._parse_line(self.blocks[offset - 1])
-            for arc in reader._moves[seen:]:
-                if isinstance(arc, Arc):
-                    points.extend(reader._sample_arc(arc)[1:])
-            if not points or (reader.x, reader.z) != points[-1]:
-                points.append((reader.x, reader.z))
+            for move in reader._moves[seen:]:
+                if isinstance(move, Arc):
+                    points.extend(reader._sample_arc(move)[1:])
+                elif reader._past_corner:       # the cut up to a chamfer, and the chamfer
+                    points.append(move.end)
+            at = reader._tool_at()
+            if not points or at != points[-1]:
+                points.append(at)
 
         # Invalid arcs still advance the reader to the programmed endpoint.
         # Joining those endpoints would substitute a straight cut for the arc.
+        # A corner the control refuses is no shape to rough out either.
         for warning in reader.warnings:
             self._warn(warning['line'], warning['code'], warning['message'],
                        depth_word=warning.get('depth_word'))
-        if any(w['code'].startswith('ARC_') for w in reader.warnings):
+        if any(w['code'].startswith(('ARC_', 'CORNER_')) for w in reader.warnings):
             return None
 
         if len(points) < 2:

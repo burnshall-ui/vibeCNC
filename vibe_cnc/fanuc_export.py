@@ -4,6 +4,8 @@ import re
 
 from .camotics_bridge import CamoticsPreview
 from .fanuc_blocks import read_blocks
+from .fanuc_corners import corner_words
+from .fanuc_modal import motion_after
 from .gcode_text import COMMENT_SPANS
 
 
@@ -17,7 +19,12 @@ def prepare_camotics(source: str) -> CamoticsPreview:
     """Preserve comments, block numbers and newlines. Refuse ambiguous rewrites."""
     output = []
     removed_limit = changed_speed = False
+    mode = "G00"
     for block, original in zip(read_blocks(source), source.splitlines(keepends=True)):
+        corner = corner_words(block, mode)
+        if corner:
+            raise ValueError(f"Line {block.line}: CAMotics would read past {corner[0]} and cut a sharp corner.")
+        mode = motion_after(block, mode)
         if 50 not in block.g_codes and 96 not in block.g_codes:
             output.append(original)
             continue

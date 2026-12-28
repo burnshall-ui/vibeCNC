@@ -29,8 +29,9 @@ system A), with a rule-based checker and optional AI review and generation.
 - **Position display and timeline** showing X and Z, active tool, spindle
   speed, feed and modal codes. Seek within a cycle or play at 0.5×, 1×, 2×
   or 5× speed.
-- **FANUC cycles** G70–G76, G90, G92 and G94, plus G32 threading and
-  G41/G42 tool nose radius compensation.
+- **FANUC cycles** G70–G76, G90, G92 and G94, plus G32 threading,
+  G41/G42 tool nose radius compensation, and chamfers and roundings
+  written as `,C` and `,R`.
 - **Local lint** for header codes, units, work offset, spindle limits,
   retraction, cycle words, contours, protected M-codes and chuck collisions.
   Findings include a severity, a rule ID and, where available, a suggested fix.
@@ -235,15 +236,20 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
   executed block it cannot follow: every G-code that is neither simulated
   nor known to leave the path alone, such as `G20`, `G53`, `G68` or the
   drilling cycles `G83`–`G89`, calls (`G65`, `M98`, `M198`), macro variables
-  and statements (`#100`, `IF`, `GOTO`), and chamfers, roundings and angles
-  written as words (`,C1.`, `,R2.`, `,A45.`, or `C`, `R`, `A`, `I`, `K` in a `G01`
-  block). Unknown M-codes belong to the machine builder and stop nothing.
+  and statements (`#100`, `IF`, `GOTO`) and lines given by their angle (`,A45.`).
+  Unknown M-codes belong to the machine builder and stop nothing.
   A limit inside a referenced contour stops the entire cycle before its
   first pass. The plot identifies the
   unsupported word and line. **The path, remaining stock and collision
   results cover only the earlier moves.** Lint reports
   `SIMULATION_INCOMPLETE` even for snippets and continues source checks.
   Work coordinate labels do not translate the toolpath into machine coordinates.
+- Chamfers and roundings at the end of a `G01` move are simulated: `,C1.` and
+  `,R2.` between any two straight moves, and `I`, `K` or `R` without the comma
+  between a move along X and one along Z. Their sign must match the next
+  move. Two forms stop the simulation because their meaning depends on the
+  machine: `C` without a comma may be the C axis, and `I` or `K` under G41/G42 a
+  compensation direction. CAMotics gets no preview of a program with corner words.
 - A G-code missing from G-code system A is reported as `UNKNOWN_G_CODE`.
 - The dashed G41/G42 path joins straight moves on inside corners and outside
   up to a right angle. Sharper outside corners and corners with an arc that

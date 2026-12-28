@@ -14,6 +14,11 @@ def motion_after(block: Block, mode: str) -> str:
     return next((f'G{g:02d}' for g in reversed(block.g_codes) if g in _MOTION), mode)
 
 
+def compensation_after(block: Block, comp: str) -> str:
+    """The compensation this block runs with: its own last one, or the one in force."""
+    return next((f'G{g}' for g in reversed(block.g_codes) if g in (40, 41, 42)), comp)
+
+
 @dataclass
 class ModalState:
     """One execution context. Unspecified display groups start unknown."""

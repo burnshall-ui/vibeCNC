@@ -71,6 +71,11 @@ class IncompleteAnalysisTests(unittest.TestCase):
         self.assertEqual(rules(LintEngine(make_cfg()).run_all("G53 X0", snippet=True),
                                "UNKNOWN_G_CODE"), [])
 
+    def test_a_decimal_comma_is_named_and_can_be_corrected(self):
+        # X30,5 was read as X30 without a word.
+        found = LintEngine(make_cfg()).run_all("G01 X30,5 F0.1 (3,5)\nZ-5. ,C\nX40. ,C1.\nZ-9.", snippet=True)
+        self.assertEqual([(d.line, d.token) for d in rules(found, "STRAY_COMMA")], [(1, ",5"), (2, ",C")])
+
     def test_header_codes_count_with_a_space_inside(self):
         found = LintEngine(make_cfg(**SHOP_HEADER)).run_all(
             "G 18 G21 G 40 G80 G97 G 54\nG00 X200 Z200\nM30")

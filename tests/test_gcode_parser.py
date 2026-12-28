@@ -100,11 +100,14 @@ class SimulationLimitTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertIsNone(self.limit_word(code))
 
-    def test_chamfers_and_roundings_written_as_words_stop(self):
-        for code, word in (("G01 X30. ,C1.", ",C"), ("G01 Z-20. , R2.", ",R"), ("G01 X50. ,A45.", ",A"),
-                           ("G01 Z-20. R2.", "R"), ("G01 Z-20. C1.", "C"), ("G01 X50. A45.", "A"),
-                           ("G01 Z-20. I1.", "I"), ("G01 X50. K-1.", "K"),
-                           ("G01 Z-5.\nZ-20. R2.", "R")):       # G01 from the block before
+    def test_corner_words_that_are_not_certain_or_not_simulated_stop(self):
+        for code, word in (("G01 X50. ,A45.", ",A"), ("G01 X50. A45.", "A"),
+                           ("G01 Z-20. C1.", "C"),              # or the C axis
+                           ("G01 Z-5.\nZ-20. C1.", "C"),        # G01 from the block before
+                           ("G42 G01 Z-20. I1.\nX50.", "I"),    # or a compensation direction
+                           ("G41\nG01 X50. K-1.\nZ-9.", "K"),
+                           ("G00 X30. ,C1.", ","), ("G02 X50. Z-5. R5. ,R1.", ","), (",R1.", ","),
+                           ("G01 X30,5", ",5"), ("G01 X30. ,C", ",C"), ("G01 X30. ,B1.", ",B1")):
             with self.subTest(code=code):
                 self.assertEqual(self.limit_word("G00 X40. Z2.\n" + code), word)
         for code in ("G02 X50. Z-5. R5.", "G01 X50.\nG03 X60. Z-5. I0. K-5.", "G01 F0.2\nG71 U2. R0.5",
@@ -113,11 +116,11 @@ class SimulationLimitTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertIsNone(self.limit_word("G00 X40. Z2.\n" + code))
 
-    def test_a_rounding_inside_a_contour_stops_the_whole_cycle(self):
+    def test_an_uncertain_corner_inside_a_contour_stops_the_whole_cycle(self):
         # G01 carries over from one contour row to the next.
         a = GCodeParser(tools={}).analyze(
-            "G00 X40 Z2\nG71 U1 R0.5\nG71 P10 Q20 U0.4 W0.1\nN10 G01 X20\nZ-10 R2\nN20 X40\nM30")
-        self.assertEqual((a.limit.line, a.limit.stop_before, a.limit.word), (5, 3, "R"))
+            "G00 X40 Z2\nG71 U1 R0.5\nG71 P10 Q20 U0.4 W0.1\nN10 G01 X20\nZ-10 C2\nN20 X40\nM30")
+        self.assertEqual((a.limit.line, a.limit.stop_before, a.limit.word), (5, 3, "C"))
         self.assertEqual([m.line for m in a.toolpath.moves], [1])
 
     def test_spaces_inside_a_word_mean_nothing(self):

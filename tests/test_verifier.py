@@ -204,7 +204,7 @@ class DeleteGuardTests(unittest.TestCase):
             ("G50 X100 Z50", "G50"), ("G10 L2 P1", "G10"),
             ("G52 Z-80", "G52"), ("G54.1 P1", "G54.1"),
             ("G12.1", "G12.1"), ("M78 P1000", "M78"), ("M198 P1000", "M198"),
-            ("G53 X0", "G53"), ("G83 Z-9", "G83"), ("#100=5", "#100"), ("G01 X9 ,C1", ",C"),
+            ("G53 X0", "G53"), ("G83 Z-9", "G83"), ("#100=5", "#100"), ("G01 X9 ,A45", ",A"),
         )
         for line, expected in cases:
             with self.subTest(line=line):
@@ -217,7 +217,7 @@ class DeleteGuardTests(unittest.TestCase):
 
     def test_no_correction_is_asked_for_what_only_the_simulator_cannot_do(self):
         # The model was told to fix the call and forbidden to touch it.
-        for line in ("M98 P1000", "G65 P9010", "G20", "G01 Z-5. R2."):
+        for line in ("M98 P1000", "G65 P9010", "G20", "G01 Z-5. A45."):
             with self.subTest(line=line):
                 model = Model(answer("G00 X24. Z5.\n" + line))
                 outcome = verify(model, "Move", None, linter(), snippet=True)

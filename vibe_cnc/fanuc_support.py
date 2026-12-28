@@ -13,8 +13,9 @@ an unknown one cannot be told from a harmless one and does not stop anything.
 import re
 
 from .fanuc_blocks import Block
+from .fanuc_corners import corner_words, is_cut
 from .fanuc_macros import FANUC_MACROS
-from .fanuc_modal import motion_after
+from .fanuc_modal import compensation_after
 from .ir import SimulationLimit
 
 
@@ -85,15 +86,11 @@ _MACRO = re.compile(
     r"#\d*|\[|(?<![A-Z])(?:IF|THEN|WHILE|DO|END|GOTO|POPEN|PCLOS)(?![A-Z])", re.IGNORECASE)
 _MACRO_REASON = "macro variables and statements are not evaluated"
 
-# ,A45. ,C1. and ,R2. (B-64604EN-1/01, 4.8), and the same without the comma
-# in a G01 block (4.6), where I and K are chamfers too.
-_COMMA_WORD = re.compile(r",\s*([A-Z])", re.IGNORECASE)
-_CORNER = {"A": "a line given by its angle is not simulated",
-           "R": "corner rounding is not simulated"}
-_CHAMFER = "chamfers written as a word are not simulated"
-_CORNER_WORDS = "ACIKR"
-# Blocks whose words mean something else even while G01 is in force.
-_OWN_WORDS = frozenset({4, 10, 22, 26, 28, 30, 50, 65, 70, 71, 72, 73, 74, 75, 76})
+# A comma starts a word of the corner: ,C1. ,R2. or ,A45. (fanuc_corners).
+# X30,5 is a decimal written the German way: the ,5 was read past.
+_COMMA_WORD = re.compile(r",\s*([A-Z])?\s*([-+]?\s*\.?\d)?", re.IGNORECASE)
+_ANGLE = "a line given by its angle is not simulated"
+_COMMA = "a comma only starts ,C ,R or ,A and decimals take a point"
 
 
 def _g_code(text: str) -> str:
@@ -129,33 +126,43 @@ def unsupported_words(block: Block) -> list[tuple[str, str]]:
                 found.append(("G50", UNSUPPORTED["50.3"]))
         elif letter == "M" and text.isdigit() and int(text) in UNSUPPORTED_M_CODES:
             found.append((f"M{int(text):02d}", UNSUPPORTED_M_CODES[int(text)]))
-    for letter in _COMMA_WORD.findall(block.code):
-        found.append((f",{letter.upper()}", _CORNER.get(letter.upper(), _CHAMFER)))
+    if any(letter.upper() == "A" and number for letter, number in _COMMA_WORD.findall(block.code)):
+        found.append((",A", _ANGLE))
     return found
 
 
-def _corner_word(block: Block, mode: str) -> tuple[str, str] | None:
-    """A chamfer, a rounding or an angle in a G01 block, written without the
-    comma. Read past, it leaves a sharp corner the machine does not cut."""
-    if (motion_after(block, mode) != "G01" or not (block.has_x or block.has_z)
-            or not _OWN_WORDS.isdisjoint(block.g_codes)):
-        return None
-    for letter in _CORNER_WORDS:
-        # G40 X Z I K names the side of the workpiece (5.2.4), not a chamfer.
-        if block.text(letter) is not None and not (letter in "IK" and 40 in block.g_codes):
-            return letter, _CORNER.get(letter, _CHAMFER)
+def stray_commas(block: Block) -> list[str]:
+    """Commas that start no word of the control. Like a code it does not
+    have, one of these is a mistake to correct, not an operation to keep."""
+    return [match.group().strip() for match in _COMMA_WORD.finditer(block.code)
+            if (match[1] or "").upper() not in ("A", "C", "R") or not match[2]]
+
+
+def _corner_limit(block: Block, mode: str, comp: str) -> tuple[str, str] | None:
+    """A corner word whose meaning is not certain, or that is not simulated."""
+    if "," in block.code and not is_cut(block, mode):
+        return ",", "corners are only simulated at the end of a G01 move"
+    for word in corner_words(block, mode):
+        if word.letter == "A":
+            return "A", _ANGLE
+        if word.letter == "C" and not word.comma:
+            return "C", "without a comma this can be a chamfer or the C axis; write ,C for a chamfer"
+        if word.letter in "IK" and not word.comma and compensation_after(block, comp) != "G40":
+            return word.letter, "under G41 or G42 this can be a chamfer or a compensation direction"
     return None
 
 
-def simulation_limit(block: Block, stop_before: int, mode: str) -> SimulationLimit | None:
+def simulation_limit(block: Block, stop_before: int, mode: str,
+                     comp: str = "G40") -> SimulationLimit | None:
     """The first thing on this block that cannot be followed, or None.
 
-    mode is the motion mode in force before the block."""
+    mode and comp are the motion mode and the compensation before the block."""
     found = unsupported_words(block)
     found += [(word, UNKNOWN) for word in unknown_g_codes(block)]
     found += [(call, "macro and subprogram bodies are not simulated")
               for call in FANUC_MACROS.calls_in(block)]
-    corner = _corner_word(block, mode)
+    found += [(comma, _COMMA) for comma in stray_commas(block)]
+    corner = _corner_limit(block, mode, comp)
     if corner:
         found.append(corner)
     if not found:

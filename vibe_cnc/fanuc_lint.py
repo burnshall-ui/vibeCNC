@@ -4,7 +4,7 @@ from typing import List
 
 from .diagnostics import ERROR, INFO, WARNING, Diagnostic
 from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, word
-from .fanuc_support import unknown_g_codes
+from .fanuc_support import stray_commas, unknown_g_codes
 from .lint_cycles import card_findings, groove_step_findings
 from .lint_machine import clearance_findings, compensation_findings, spindle_findings
 
@@ -38,6 +38,13 @@ class FanucRules:
         "ROUGHING_LIMIT": ERROR,
         "CYCLE_REFERENCE_INVALID": ERROR,
         "ARC_COMP_TOO_TIGHT": ERROR,
+        # Chamfers and roundings (4.6 and 4.8): PS0050 to PS0055, PS0306
+        "CORNER_WORDS": ERROR,
+        "CORNER_NO_MOVE": ERROR,
+        "CORNER_TOO_LARGE": ERROR,
+        "CORNER_AXIS": ERROR,
+        "CORNER_SIGN": ERROR,
+        "BARE_CORNER_WORD": WARNING,
         "CYCLE_NO_PASS": ERROR,
         "CYCLE_NO_DEPTH": ERROR,
         "CYCLE_NO_CONTOUR": ERROR,
@@ -138,7 +145,7 @@ class FanucRules:
                                     "No program end: M30 (or M02) is missing.",
                                     hint="End the program with M30, after the retract."))
 
-        # 5) G-codes the control does not have, up to the program end. Said
+        # 5) G-codes and commas the control does not have, up to the end. Said
         #    apart from the simulation limit they cause: that one is for a
         #    person to look at, this one can be corrected.
         for ln in lines:
@@ -149,6 +156,12 @@ class FanucRules:
                                         hint="Replace it with the code of this control. U and W "
                                              "are the incremental words, G98 and G99 the feed "
                                              "modes."))
+            for comma in stray_commas(ln):
+                finds.append(Diagnostic(ln.line, ERROR, "STRAY_COMMA",
+                                        f"\"{comma}\" is no word of the control: a comma only starts "
+                                        ",C ,R or ,A.", token=comma,
+                                        hint="Write decimals with a point, X30.5, and give ,C and ,R "
+                                             "a value."))
             if ln.stop is not None and ln.stop.kind == "end":
                 break
 
