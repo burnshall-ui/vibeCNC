@@ -2,9 +2,8 @@
 
 import re
 from dataclasses import dataclass
-from typing import Literal
 
-from .ir import Point, Stock
+from .ir import BlockStop, Point, Stock
 
 
 PROGRAM_END_CODES = frozenset({30, 2, 99})
@@ -26,12 +25,6 @@ def word(text: str):
 def code_only(line: str) -> str:
     """One line without its comments: parentheses, and everything after ';'."""
     return re.sub(r';.*', '', re.sub(r'\([^)]*(?:\)|$)', '', line))
-
-
-@dataclass(frozen=True)
-class BlockStop:
-    kind: Literal["pause", "optional", "end"]
-    code: str
 
 
 # Keep the digits as written. A point, even a trailing one, changes the

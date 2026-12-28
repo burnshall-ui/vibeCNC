@@ -89,8 +89,12 @@ class LintEngine:
                     existing = parsed
                     tools, tools_available = parsed.tool_items, parsed.tools_available
             elif isinstance(parsed, self.control.parser_type):
-                existing = parsed.analysis if parsed.source is not None else None
-                tools, tools_available = parsed.tool_items, parsed.tools_available
+                # Legacy callers pass a stateful parser. A snapshot-only
+                # parser may expose none of these attributes.
+                if getattr(parsed, "source", None) is not None:
+                    existing = getattr(parsed, "analysis", None)
+                tools = getattr(parsed, "tool_items", None)
+                tools_available = getattr(parsed, "tools_available", None)
             if existing is not None and existing.matches(code, self.control.id, self.chuck):
                 analysis = existing
             else:

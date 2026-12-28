@@ -65,7 +65,8 @@ python3 -m unittest tests.test_lint_engine tests.test_gcode_parser \
     tests.test_review_eval tests.test_verifier tests.test_generate_eval \
     tests.test_specs tests.test_spec_context tests.test_stock_model \
     tests.test_tool_shape tests.test_readout tests.test_ir tests.test_editor_analysis \
-    tests.test_plot_geometry tests.test_playback tests.test_assist_format
+    tests.test_control_contract tests.test_plot_geometry tests.test_playback \
+    tests.test_assist_format
 
 # 2. Everything, including the Qt tests (needs requirements.txt)
 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests

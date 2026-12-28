@@ -3,10 +3,11 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
+from typing import Protocol
 
 from . import fanuc_assist
 from .camotics_bridge import CamoticsPreview
-from .fanuc_macros import FANUC_MACROS, FanucMacros
+from .fanuc_macros import FANUC_MACROS
 from .fanuc_completion import FanucCompletion
 from .fanuc_export import prepare_camotics
 from .fanuc_readout import readout_state
@@ -17,6 +18,28 @@ from .gcode_parser import CYCLE_CODES, GCodeParser
 from .specs import DEFAULT_CONTROL, SpecError, Specs, control_of, load_specs
 
 
+class MacroCalls(Protocol):
+    """Numbered calls used by the shared macro library and editor."""
+
+    @property
+    def call_types(self) -> tuple[str, ...]: ...
+
+    @property
+    def address(self) -> str: ...
+
+    @property
+    def maximum(self) -> int: ...
+
+    @property
+    def initial(self) -> int: ...
+
+    def normalize(self, kind) -> str: ...
+
+    def argument(self, number: int) -> str | None: ...
+
+    def format_call(self, kind: str, number: int) -> str | None: ...
+
+
 @dataclass(frozen=True)
 class Profile:
     parser_type: type
@@ -25,7 +48,7 @@ class Profile:
     syntax: EditorSyntax
     completion_type: type
     assist: ModuleType
-    macros: FanucMacros
+    macros: MacroCalls
     readout_state: Callable[[dict | None, str | None], ReadoutState]
     prepare_camotics: Callable[[str], CamoticsPreview] | None = None
 
@@ -52,7 +75,7 @@ DEFAULT_TOOL_FORMAT = DEFAULT_PROFILE.parser_type.tool_format
 
 @dataclass(frozen=True)
 class Control:
-    """Share the selection, but give each consumer its own mutable parser."""
+    """Share the profile and construct an independent parser for each consumer."""
 
     id: str
     specs: Specs
@@ -71,10 +94,8 @@ class Control:
                                             self.profile.macros)
 
     def new_parser(self, chuck_z, chuck_diameter, *, tools=None, tools_available=None):
-        parser = self.parser_type(chuck_z=chuck_z, chuck_diameter=chuck_diameter, tools=tools)
-        if tools_available is not None:
-            parser.tools_available = tools_available
-        return parser
+        return self.parser_type(chuck_z=chuck_z, chuck_diameter=chuck_diameter,
+                                tools=tools, tools_available=tools_available)
 
 
 def load_control(cfg=None) -> Control:

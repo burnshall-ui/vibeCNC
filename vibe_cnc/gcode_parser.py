@@ -7,18 +7,18 @@ from typing import List
 
 from .arc_geometry import ARC_SAMPLE_STEPS, sample_arc
 from .chuck import Chuck
-from .collision import first_collision_span, hits_chuck
+from .collision import chuck_collision, hits_chuck
 from .compensation import ArcTooTight, intersect_corners, offset_arc, offset_segment
 from .fanuc_arcs import programmed_arc
 from .fanuc_contours import ContourIndex, check_type_one_contour
-from .fanuc_blocks import Block, BlockStop, read_blocks, read_stock
+from .fanuc_blocks import Block, read_blocks, read_stock
 from .fanuc_support import simulation_limit
 from .fanuc_cycle_calls import CycleCalls
 from .fanuc_cycles import (PATTERN_PASS_LIMIT, ROUGHING_PASS_LIMIT, box_corners,
                            pattern_passes, roughing_levels, roughing_pass)
 from .fanuc_tools import FANUC_TOOLS
 from .fanuc_modal import BOX_MODES, ModalState
-from .ir import Arc, Move, ProgramAnalysis, SimulationLimit, ToolChange, Toolpath
+from .ir import Arc, BlockStop, Move, ProgramAnalysis, ProgramEnd, SimulationLimit, ToolChange, Toolpath
 from .tool_data import insert_radius, load_parser_tools, nose_direction_of, nose_offset
 
 # G-codes whose X/Z/U/W/R words are dwell times, offsets or cycle parameters
@@ -57,13 +57,15 @@ class GCodeParser:
     # where the contour actually runs.
     ARC_SAMPLE_STEPS = ARC_SAMPLE_STEPS
 
-    def __init__(self, chuck_z: float | None = None, chuck_diameter: float = None, *, tools=None):
+    def __init__(self, chuck_z: float | None = None, chuck_diameter: float | None = None, *,
+                 tools=None, tools_available: bool | None = None):
         chuck = Chuck(chuck_z, chuck_diameter)
         self.chuck_z = chuck.face
         self.chuck_diameter = chuck.diameter
-        self.tools_available = True
+        available = True
         if tools is None:
-            tools, self.tools_available = load_parser_tools()
+            tools, available = load_parser_tools()
+        self.tools_available = available if tools_available is None else tools_available
         self.tool_items = tools
         self.reset()
 
@@ -99,7 +101,7 @@ class GCodeParser:
         # Where the program ended: line, the M-code, and the position there.
         # None when the code never ends -- a snippet, or a program that lost
         # its M30.
-        self.program_end = None
+        self.program_end: ProgramEnd | None = None
         self.cycle_lines = set()  # Includes setups that emit no moves.
         self.stops: dict[int, BlockStop] = {}
         # G73: the relief and the number of passes from its first block. Modal;
@@ -158,13 +160,17 @@ class GCodeParser:
         stock = read_stock(gcode)
 
         limit = None
+        datums = {}
         for block in lines:
             line_num = block.line
             if line_num in self._skip:
                 continue
+            previous_datum = self.wcs
             limit = self._parse_line(block)
             if limit is not None:
                 break
+            if self.wcs != previous_datum:
+                datums[line_num] = self.wcs
             self.modal[line_num] = self.state.snapshot()
             stop = block.stop
             if stop is None:
@@ -196,10 +202,11 @@ class GCodeParser:
             toolpath=self.toolpath,
             blocks=self.blocks,
             modal=dict(self.modal),
+            datums=datums,
             stops=dict(self.stops),
             warnings=tuple(self.warnings),
             collisions=tuple(self.collisions),
-            program_end=dict(self.program_end) if self.program_end is not None else None,
+            program_end=self.program_end.copy() if self.program_end is not None else None,
             cycle_lines=frozenset(self.cycle_lines),
             chuck_z=self.chuck_z,
             chuck_diameter=self.chuck_diameter,
@@ -336,10 +343,14 @@ class GCodeParser:
             # length the paths are later summed for.
             return None
         move = Move(line_num, start, end, kind)
-        self._moves.append(move)
-        if self._hits_chuck(*start, *end):
-            self.collisions.append(move)
+        self._append_motion(move)
         return move
+
+    def _append_motion(self, move):
+        self._moves.append(move)
+        hit = chuck_collision(move, self.chuck_z, self.chuck_diameter, steps=self.ARC_SAMPLE_STEPS)
+        if hit is not None:
+            self.collisions.append(hit)
 
     def _add_arc(self, new_x, new_z, has_center, radius, line_num):
         """Appends one G02/G03 arc, from I/K or from an R word."""
@@ -348,12 +359,7 @@ class GCodeParser:
                              self.mode == 'G02', offsets, radius, self._warn)
         if arc is None:
             return
-        self._moves.append(arc)
-
-        if self.chuck_z is not None:
-            hit = first_collision_span(self._sample_arc(arc), self.chuck_z, self.chuck_diameter)
-            if hit is not None:
-                self.collisions.append([hit[0], hit[1], line_num])
+        self._append_motion(arc)
 
         if self._compensating():
             self._compensate(arc)

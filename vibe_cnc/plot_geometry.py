@@ -1,8 +1,10 @@
 """Geometry for the lathe view, with Z horizontal and diameter X vertical."""
 
 import math
+from bisect import bisect_right
 from dataclasses import dataclass
 from itertools import chain
+from operator import itemgetter
 
 from .arc_geometry import arc_extrema, distance_to_arc
 from .ir import Arc, Move, Point, ProgramAnalysis, Toolpath
@@ -10,10 +12,12 @@ from .ir import Arc, Move, Point, ProgramAnalysis, Toolpath
 
 def origin_label(analysis: ProgramAnalysis, line: int | None = None) -> str:
     """Label programmed zero without assuming any particular work offset."""
+    changes = analysis.datum_changes
     if line is not None:
-        state = analysis.modal_at(line)
-        return (state or {}).get('wcs') or 'X0 Z0'
-    labels = {row['wcs'] for row in analysis.modal.values() if row.get('wcs')}
+        end = bisect_right(changes, line, key=itemgetter(0))
+        label = changes[end - 1][1] if end else None
+        return label or 'X0 Z0'
+    labels = {label for _, label in changes if label}
     return labels.pop() if len(labels) == 1 else 'X0 Z0'
 
 

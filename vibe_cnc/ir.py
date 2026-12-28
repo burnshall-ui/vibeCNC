@@ -19,7 +19,8 @@
 #   wrong number would be worse than none. They come with whatever first
 #   needs them, a cycle time, and the tests that settle those rules.
 from dataclasses import dataclass, field
-from typing import Any, FrozenSet, Literal, Mapping, Optional, Tuple, Union
+from functools import cached_property
+from typing import Any, FrozenSet, Literal, Mapping, Optional, Tuple, TypedDict, Union
 
 Point = Tuple[float, float]             # (x diameter, z)
 
@@ -81,6 +82,31 @@ class Toolpath:
     # tool: the cycle has cut them already, the control steps past them.
     skipped: FrozenSet[int] = field(default_factory=frozenset)
 
+    def __post_init__(self):
+        # Playback uses binary search by source line. Sorting here would
+        # silently reorder cuts and change the material left on the part.
+        previous = 1
+        for move in self.moves:
+            if move.line < 1:
+                raise ValueError("Move source lines must start at 1 or higher")
+            if move.line < previous:
+                raise ValueError(f"Playback cannot follow a jump from line {previous} to line {move.line}")
+            previous = move.line
+
+
+@dataclass(frozen=True)
+class BlockStop:
+    """Action after the last move of a block, with the control's display label."""
+    kind: Literal["pause", "optional", "end"]
+    code: str
+
+
+class ProgramEnd(TypedDict):
+    line: int
+    code: str
+    x: float
+    z: float
+
 
 @dataclass(frozen=True)
 class SimulationLimit:
@@ -102,18 +128,17 @@ class ProgramAnalysis:
     """One completed parse of a program: dialect-free geometry plus execution state.
 
     Downstream readers (plotter, playback, linter) take this snapshot rather
-    than reaching into a parser instance. Dialect-specific fields (blocks,
-    modal, stops) travel alongside Toolpath so ir.py stays independent of any
-    one control.
+    than reaching into a parser instance. Blocks and modal snapshots belong
+    to the selected control. Stops and datum labels work across controls.
     """
     source: Optional[str] = None
     toolpath: Toolpath = field(default_factory=Toolpath)
     blocks: Tuple[Any, ...] = ()
     modal: Mapping[int, dict] = field(default_factory=dict)
-    stops: Mapping[int, Any] = field(default_factory=dict)
+    stops: Mapping[int, BlockStop] = field(default_factory=dict)
     warnings: Tuple[dict, ...] = ()
     collisions: Tuple[Any, ...] = ()
-    program_end: Optional[dict] = None
+    program_end: Optional[ProgramEnd] = None
     cycle_lines: FrozenSet[int] = field(default_factory=frozenset)
     chuck_z: Optional[float] = None
     chuck_diameter: Optional[float] = None
@@ -123,6 +148,15 @@ class ProgramAnalysis:
     control_id: Optional[str] = None
     limit: Optional[SimulationLimit] = None
     parse_error: Optional[str] = None
+    # Sparse changes by executed line. A None label clears the previous datum.
+    datums: Optional[Mapping[int, str | None]] = None
+
+    @cached_property
+    def datum_changes(self) -> tuple[tuple[int, str | None], ...]:
+        if self.datums is not None:
+            return tuple(sorted(self.datums.items()))
+        # Older snapshots carried the label only in their modal dictionaries.
+        return tuple((line, state.get("wcs")) for line, state in sorted(self.modal.items()))
 
     def matches(self, source, control_id, chuck):
         """Check the inputs shared between editor and isolated lint analyses."""

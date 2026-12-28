@@ -255,7 +255,7 @@ class Main(QMainWindow):
             self.btnCycleStart: "Start the program, or carry on after a hold (Space)",
             self.btnFeedHold: "Pause the program (F)",
             self.btnReset: "Stop and go back to the start of the program (Esc)",
-            self.btnOptStop: "On: the program stops at every M01",
+            self.btnOptStop: "Pause playback at optional program stops",
             self.btnSingleBlock: "On: the program runs one block at a time",
             self.lblRunState: "STOP = not running, RUN = running, HOLD = paused",
             self.btnOpen: "Open a program (Ctrl+O), or pick one of the recent ones",
@@ -547,7 +547,7 @@ class Main(QMainWindow):
         self._sim_stop()
 
     def action_opt_stop_toggled(self, checked: bool):
-        """OPTIONAL STOP Toggle → M01 active/inactive"""
+        """Enable or skip optional program stops."""
         state = "ON" if checked else "OFF"
         self.btnOptStop.setText(("● " if checked else "○ ") + "OPT STOP")
         self.status.showMessage(f"Optional stop: {state}", 2000)

@@ -63,14 +63,14 @@ class PanelCase(unittest.TestCase):
         QSettings.setDefaultFormat(cls.previous_format)
         cls.settings_dir.cleanup()
 
-    def window(self):
+    def window(self, program=PROGRAM):
         win = self.module.Main()
         self.addCleanup(win.deleteLater)
         win.resize(1100, 830)
-        win.editor.setPlainText(PROGRAM)
+        win.editor.setPlainText(program)
         win.show()
         QTest.qWait(50)
-        win.plotter.set_gcode(PROGRAM)
+        win.plotter.set_gcode(program)
         return win
 
     @staticmethod
@@ -787,37 +787,54 @@ class PlaybackPanelTests(PanelCase):
         win._sim_step()
         win.plotter._finish_glide()
 
-    def test_readout_uses_profile_labels_station_and_speed_during_playback(self):
-        from dataclasses import replace
-        from vibe_cnc.controls import _PROFILES, DEFAULT_CONTROL
-        from vibe_cnc.readout import ReadoutState
+    def test_fixture_profile_drives_the_editor_plot_readout_and_stops(self):
+        from tests import fixture_control as fixture
+        from vibe_cnc.controls import _PROFILES
 
-        class AlternateModalParser(_PROFILES[DEFAULT_CONTROL].parser_type):
-            def analyze(self, code):
-                original = super().analyze(code)
-                modal = {line: {"station": 7, "rpm": 600, "advance": 0.25, "mode": "TURN"}
-                         for line in original.modal}
-                return replace(original, modal=modal)
-
-        def alternate_state(modal, move):
-            if not modal:
-                return ReadoutState()
-            return ReadoutState(station=modal["station"], speed=modal["rpm"], spindle_running=True,
-                                feed=modal["advance"], codes=(modal["mode"], "RPM"),
-                                motion_label=modal["mode"])
-
-        profile = replace(_PROFILES[DEFAULT_CONTROL], parser_type=AlternateModalParser,
-                          readout_state=alternate_state)
-        with mock.patch.dict(_PROFILES, {DEFAULT_CONTROL: profile}):
-            win = self.window()
-            win.plotter.set_tools({7: {"name": "alternate tool"}})
-            self.start(win)
+        cfg = self.module.SettingsManager(os.path.join(ROOT, "config.example.yaml"))
+        cfg.data["machine"].update(control=fixture.CONTROL_ID, chuck_z_limit=-5, chuck_diameter=40)
+        library = {"tool_table": list(fixture.TOOLS.values())}
+        macros = {"macro_table": [{"nr": 42, "name": "Fixture call"}]}
+        with mock.patch.object(self.module, "SettingsManager", return_value=cfg), \
+                mock.patch.dict(_PROFILES, {fixture.CONTROL_ID: fixture.PROFILE}), \
+                mock.patch("vibe_cnc.controls.load_specs", return_value=fixture.CONTROL.specs), \
+                mock.patch("vibe_cnc.tool_model.load_tools_json", return_value=library), \
+                mock.patch("vibe_cnc.macro_model.load_macros_json", return_value=macros):
+            win = self.window(fixture.PROGRAM)
+        self.assertEqual(win.control.id, fixture.CONTROL_ID)
+        self.assertEqual(win.completer.get_context_suggestions("RU")[0], ["RUN(#42)"])
+        self.assertEqual(win.macroTable.model().get_call(42), "RUN(#42)")
+        self.assertEqual(win.table.model().get_tool_code(7), "SLOT 7")
+        self.assertEqual(win.plotter.steps_in_line(8), 1)
+        self.assertEqual(len(win.timeline.weights), 4)
+        self.assertEqual([f.rule for f in win._lint_editor()[1]], ["CHUCK_COLLISION"])
+        win.btnOptStop.setChecked(True)
+        self.start(win)
+        for _ in range(5):
             self.step(win)
-            self.assertEqual(win.dro.tool_name.text(), "alternate tool")
-            self.assertEqual(win.dro.speed_actual.text(), "SACT 600 /min")
-            self.assertEqual(win.dro.feed_actual.text(), "ACT.F 150 mm/min")
-            self.assertEqual([(chip.text(), chip.objectName()) for chip in win.dro._chips],
-                             [("TURN", "DroCodeLit"), ("RPM", "DroCode")])
+        self.assertEqual(win.plotter._origin_text.get_text().strip(), "Front")
+        self.assertEqual(win.dro.tool.text(), "SLOT 7")
+        self.assertEqual(win.dro.tool_name.text(), "Fixture cutter")
+        self.assertEqual(win.dro.speed_actual.text(), "SACT 600 /min")
+        self.assertEqual(win.dro.feed_actual.text(), "ACT.F 150 mm/min")
+        self.assertEqual([(chip.text(), chip.objectName()) for chip in win.dro._chips],
+                         [("TURN", "DroCodeLit"), ("RPM", "DroCode")])
+        self.step(win)
+        self.assertEqual(win.sim_state, "PAUSED")
+        self.assertIn("CHECK", win.status.currentMessage())
+        win._sim_seek(3)
+        self.assertEqual(win.plotter._origin_text.get_text().strip(), "Back")
+        self.assertEqual(win.plotter._tool_point(), (28., -4.))
+        self.assertEqual(win.dro.codes()[0], "CW")
+        self.start(win)
+        self.step(win)
+        self.assertEqual(win.dro.codes()[0], "CCW")
+        self.step(win)
+        self.assertIn("HOLD", win.status.currentMessage())
+        self.start(win)
+        self.step(win)
+        self.assertEqual(win.sim_state, "STOPPED")
+        self.assertIn("DONE", self.log(win)[-1])
 
     def test_motion_mode_can_change_without_moving_the_tool(self):
         win = self.window()

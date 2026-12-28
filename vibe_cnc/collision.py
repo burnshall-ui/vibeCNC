@@ -1,5 +1,21 @@
 """Clip segments and sampled arcs against the configured chuck in diameter space."""
 
+from .arc_geometry import ARC_SAMPLE_STEPS, sample_arc
+from .ir import Arc
+
+
+def chuck_collision(move, chuck_z, chuck_diameter, *, steps=ARC_SAMPLE_STEPS):
+    """Keep the original straight move or the first colliding chord of an arc."""
+    if chuck_z is None:
+        return None
+    if isinstance(move, Arc):
+        span = first_collision_span(sample_arc(move, steps), chuck_z, chuck_diameter)
+        if span is not None:
+            return [span[0], span[1], move.line]
+    elif hits_chuck(*move.start, *move.end, chuck_z, chuck_diameter):
+        return move
+    return None
+
 
 def hits_chuck(x1, z1, x2, z2, chuck_z, chuck_diameter) -> bool:
     """Does the straight move from (x1,z1) to (x2,z2) enter the chuck?
