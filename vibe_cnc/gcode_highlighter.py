@@ -76,6 +76,7 @@ class GCodeEditor(QPlainTextEdit):
 
         self.updateRequest.connect(self._updateLineNumberArea)
         self.cursorPositionChanged.connect(self._highlightCurrentLine)
+        self.cursorPositionChanged.connect(self._lineArea.update)
         # Skip highlighting on init to avoid PyQt6 ExtraSelection issues
         
         # Connect textChanged for auto-uppercase
@@ -105,6 +106,7 @@ class GCodeEditor(QPlainTextEdit):
     def lineNumberAreaPaintEvent(self, event):
         painter = QPainter(self._lineArea)
         painter.fillRect(event.rect(), QColor("#111"))
+        current = self.textCursor().blockNumber() + 1
         block = self.firstVisibleBlock()
         blockNumber = block.blockNumber()
         top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
@@ -114,6 +116,12 @@ class GCodeEditor(QPlainTextEdit):
             if block.isVisible() and bottom >= event.rect().top():
                 number = str(blockNumber + 1)
                 line_num = blockNumber + 1
+
+                # The line the cursor is in: a jump to it is easy to miss.
+                if line_num == current:
+                    painter.fillRect(QRect(0, top, self._lineArea.width(),
+                                           int(self.blockBoundingRect(block).height())),
+                                     QColor("#3A3A3A"))
 
                 # Yellow simulation marker (vertical bar on the left)
                 if self.sim_current_line == line_num:

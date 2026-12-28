@@ -35,6 +35,8 @@ system A), with a rule-based checker and optional AI review and generation.
 - **Local lint** for header codes, units, work offset, spindle limits,
   retraction, cycle words, contours, protected M-codes and chuck collisions.
   Findings include a severity, a rule ID and, where available, a suggested fix.
+  The list under the editor follows the program while you type. Click
+  a finding to go to its line.
 - **Optional AI** for program review and code generation. Generated drafts
   go through local lint and up to three rounds of correction.
 
@@ -79,7 +81,8 @@ Settings are saved locally. Existing configurations keep their own values.
    Click or drag on the timeline to inspect a cut. Click a line or an arc
    in the plot to jump to its source. Editing the program or changing the
    tool library resets playback.
-4. Press **Ctrl+L** to lint the whole editor locally.
+4. Delete the `M30` near the end and watch **CHECK** under the editor. Click
+   the finding to go to its line, and point at it to see the suggested fix.
 
 These fixtures assume an external turning tool at T01 and have only been
 tested in the simulator. The plot uses millimetres, with Z horizontal and
@@ -113,7 +116,7 @@ On macOS, use Command for the Ctrl shortcuts shown below.
 |---|---|
 | Space · F · Esc | Cycle start · feed hold · reset |
 | Ctrl+O · Ctrl+S | Open · save locally |
-| Ctrl+L | Lint only |
+| Ctrl+L | Lint now and write the findings with their fixes to the assist panel |
 | Ctrl+J | Fold or open the tools, macros and assist panel |
 | Wheel · drag in the plot | Zoom at the pointer · pan |
 | Right click · double click in the plot | Half-section and fit menu · fit the view |

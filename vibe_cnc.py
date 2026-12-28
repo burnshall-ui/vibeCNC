@@ -30,7 +30,9 @@ from vibe_cnc.ai_worker import AIWorker
 from vibe_cnc.camotics_bridge import CamoticsBridge
 from vibe_cnc.gcode_plotter import GCodePlotterWidget
 from vibe_cnc.gcode_completer import install_completer
-from vibe_cnc.fold_panel import FoldPanel
+from vibe_cnc.fold_panel import FoldPanel, FoldSplitter
+from vibe_cnc.findings_panel import FindingsPanel
+from vibe_cnc.live_check import LiveCheck
 from vibe_cnc.dro_panel import DroPanel
 from vibe_cnc.timeline import Timeline
 from vibe_cnc.playback import PlaybackController, PlaybackFrame
@@ -38,6 +40,8 @@ from vibe_cnc.program_file import NEW_ENCODING, FileFormat, read_program, write_
 from vibe_cnc.dialogs import FindReplaceDialog, MacroEditorDialog, ToolEditorDialog, SettingsDialog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+CHECK_DELAY_MS = 600        # pause in the typing before the program is linted
 
 
 class Main(QMainWindow):
@@ -127,7 +131,11 @@ class Main(QMainWindow):
         # --- LEFT: Editor ---
         self.editor = GCodeEditor(self.cfg_colors, control=self.control)
         self.highlighter = GCodeHighlighter(self.editor.document(), self.cfg_colors, control=self.control)
-        self.title_center = TitlePanel("PROGRAM (EDIT) — Vibe CNC", self.editor, self.cfg_colors)
+        # What the linter finds in the program, right below it.
+        self.findings = FindingsPanel(self.cfg_colors)
+        self.findings.chosen.connect(self._go_to_finding)
+        self.editor_split = FoldSplitter(self.editor, self.findings, smallest=100)
+        self.title_center = TitlePanel("PROGRAM (EDIT) — Vibe CNC", self.editor_split, self.cfg_colors)
         
         # --- Autocomplete: Install after Editor + Models ---
         self.completer = install_completer(self.editor, self.table.model(),
@@ -161,6 +169,10 @@ class Main(QMainWindow):
         self.editor_analysis = EditorAnalysis(self.control, chuck, tools=model.tool_data,
                                              tools_available=model.tools_available)
         self.plotter = GCodePlotterWidget(self.cfg_colors, session=self.editor_analysis)
+        self.live_check = LiveCheck(
+            self._lint, lambda: (self.editor.toPlainText(), self.editor_analysis.lint_input()),
+            CHECK_DELAY_MS, self)
+        self.live_check.checked.connect(self._show_findings)
         # The position display above the picture, the timeline below it.
         self.dro = DroPanel(self.cfg_colors, tool_format=self.control.tool_format,
                             readout_state=self.control.profile.readout_state)
@@ -178,12 +190,11 @@ class Main(QMainWindow):
         # The program and the simulation side by side, each the full height:
         # G-code lines are short and many, and the half section needs height
         # far more than width. The panel under the simulation folds away.
-        self.vsplit = QSplitter(Qt.Orientation.Vertical)
-        self.vsplit.addWidget(bottom)
-        self.vsplit.addWidget(self.dock)
+        self.vsplit = FoldSplitter(bottom, self.dock, smallest=160)
         self.vsplit.setStretchFactor(0, 3)
         self.vsplit.setStretchFactor(1, 1)
-        self.vsplit.setChildrenCollapsible(False)
+        self.editor_split.setStretchFactor(0, 4)
+        self.editor_split.setStretchFactor(1, 1)
         self.split = QSplitter(Qt.Orientation.Horizontal)
         self.split.addWidget(self.title_center)
         self.split.addWidget(self.vsplit)
@@ -196,10 +207,7 @@ class Main(QMainWindow):
         self.split.setStretchFactor(1, 3)
         self.split.setSizes([2000, 3000])
         self.vsplit.setSizes([3000, 1000])
-        # Height of the open panel, so unfolding brings it back as it was.
-        self._dock_height = None
-        self.vsplit.splitterMoved.connect(self._remember_dock_height)
-        self.dock.folded_changed.connect(self._dock_folded)
+        self.editor_split.setSizes([4000, 1000])
 
         # --- Operator panel: machine keys on top, program softkeys below ---
         # One grid, so both rows share the same six columns and line up. The
@@ -358,7 +366,8 @@ class Main(QMainWindow):
         ui_styles.apply_scale(
             self, self.base_pt, editor=self.editor, assist=(self.chat, self.input),
             snippet=self.chkSnippet, libraries=(self.table, self.macroTable),
-            controls=(*self._panel_buttons, self.lblRunState), dock=self.dock, dro=self.dro)
+            controls=(*self._panel_buttons, self.lblRunState), dock=self.dock,
+            findings=self.findings, dro=self.dro)
 
     def _set_ai_busy(self, busy: bool):
         self._ai_busy = busy
@@ -381,19 +390,6 @@ class Main(QMainWindow):
             handler(ok, resp)
         finally:
             self._set_ai_busy(False)
-
-    def _remember_dock_height(self, _pos=None, _index=None):
-        if not self.dock.is_folded():
-            self._dock_height = self.vsplit.sizes()[1]
-
-    def _dock_folded(self, folded: bool):
-        """Gives the panel its height back when it opens again."""
-        if folded:
-            return
-        sizes = self.vsplit.sizes()
-        total = sum(sizes)
-        height = self._dock_height or max(total // 4, 160)
-        self.vsplit.setSizes([max(total - height, 0), height])
 
     def _show_assist(self):
         """An answer to something the operator asked for opens the assist."""
@@ -494,6 +490,7 @@ class Main(QMainWindow):
             self._sim_stop()
         model = self.table.model()
         self.plotter.set_tools(model.tool_data, available=model.tools_available)
+        self._check_soon()
 
     def _on_editor_changed(self):
         """A new program invalidates both the running and the held cursor."""
@@ -502,6 +499,12 @@ class Main(QMainWindow):
             self._sim_stop()
         self.editor_analysis.source = code
         self.plotter.update_plot()
+        self._check_soon()
+
+    def _check_soon(self):
+        """What the list says is of the program before this change."""
+        self.findings.set_outdated()
+        self.live_check.changed()
 
     def _on_cursor_changed(self):
         """Cursor position in editor → Highlight in plot"""
@@ -511,11 +514,22 @@ class Main(QMainWindow):
 
     def _on_plot_clicked(self, line_num: int):
         """Click in plot → Jump to line in editor"""
+        self._go_to(line_num)
+
+    def _go_to_finding(self, finding):
+        """Click on a finding → Jump to the word it is about"""
+        self._go_to(finding.line, finding.token)
+        if finding.hint:
+            self.status.showMessage(f"Line {finding.line}, fix: {finding.hint}", 30000)
+
+    def _go_to(self, line_num: int, word: str | None = None):
         cursor = self.editor.textCursor()
         # Go to line (line_num is 1-based)
         block = self.editor.document().findBlockByLineNumber(line_num - 1)
         if block.isValid():
-            cursor.setPosition(block.position())
+            before = block.text().partition(word)[0] if word and word in block.text() else ""
+            # Qt counts UTF-16 units.
+            cursor.setPosition(block.position() + len(before.encode("utf-16-le")) // 2)
             self.editor.setTextCursor(cursor)
             self.editor.centerCursor()
             self.editor.setFocus()
@@ -918,15 +932,26 @@ class Main(QMainWindow):
         self._add_to_recent_files(target_path)
         return True
 
-    def _lint_editor(self):
-        """Check the current text and mark only errors and warnings."""
-        code = self.editor.toPlainText()
-        findings = self.linter.run_all(code, parsed=self.editor_analysis.lint_input())
-        lines = [f.line for f in blocking(findings)]
+    # --- Lint ---
+    def _lint(self, code, parsed):
+        """None for an empty editor: a missing header is no fault of no program."""
+        return self.linter.run_all(code, parsed=parsed) if code.strip() else None
+
+    def _show_findings(self, findings):
+        """In the list and at the line numbers; those are red for errors and warnings only."""
+        self.findings.show_findings(findings)
+        lines = [f.line for f in blocking(findings or ())]
         if lines:
             self.editor.set_error_lines(lines)
         else:
             self.editor.clear_error_lines()
+
+    def _lint_editor(self):
+        """Check the current text now, for an action that needs the result."""
+        code = self.editor.toPlainText()
+        findings = self.linter.run_all(code, parsed=self.editor_analysis.lint_input())
+        self.live_check.settled()
+        self._show_findings(findings)
         return code, findings
 
     def quick_sim(self):
@@ -1114,6 +1139,7 @@ class Main(QMainWindow):
             e.ignore()
             return
         self._save_state()
+        self.live_check.stop()
         # Stop the repeating timers before the widgets they fire into are torn
         # down. A timer that fires into a half-destroyed widget tree is the
         # cheap half of the shutdown problem; see main() for the other half.
@@ -1130,8 +1156,12 @@ class Main(QMainWindow):
         self.settings.setValue("layout2/vsplit", self.vsplit.saveState())
         self.settings.setValue("layout2/dock_page", self.dock.current_index())
         self.settings.setValue("layout2/dock_folded", self.dock.is_folded())
-        if self._dock_height:
-            self.settings.setValue("layout2/dock_height", self._dock_height)
+        if self.vsplit.panel_height:
+            self.settings.setValue("layout2/dock_height", self.vsplit.panel_height)
+        self.settings.setValue("layout2/editor_split", self.editor_split.saveState())
+        self.settings.setValue("layout2/findings_folded", self.findings.is_folded())
+        if self.editor_split.panel_height:
+            self.settings.setValue("layout2/findings_height", self.editor_split.panel_height)
         self.settings.setValue("base_pt", self.base_pt)
         self.settings.setValue("opt_stop", self.btnOptStop.isChecked())
         self.settings.setValue("single_block", self.btnSingleBlock.isChecked())
@@ -1144,11 +1174,17 @@ class Main(QMainWindow):
         vs = self.settings.value("layout2/vsplit")
         if vs is not None: self.vsplit.restoreState(vs)
         dh = self.settings.value("layout2/dock_height", 0, type=int)
-        if dh > 0: self._dock_height = dh
+        if dh > 0: self.vsplit.panel_height = dh
         page = self.settings.value("layout2/dock_page", 0, type=int)
         if 0 <= page < len(self.dock.tabs): self.dock.show_page(page)
         if self.settings.value("layout2/dock_folded", False, type=bool):
             self.dock.set_folded(True)
+        es = self.settings.value("layout2/editor_split")
+        if es is not None: self.editor_split.restoreState(es)
+        fh = self.settings.value("layout2/findings_height", 0, type=int)
+        if fh > 0: self.editor_split.panel_height = fh
+        if self.settings.value("layout2/findings_folded", False, type=bool):
+            self.findings.set_folded(True)
         bp = self.settings.value("base_pt")
         if bp is not None: self.base_pt = int(bp)
         opt = self.settings.value("opt_stop", False, type=bool)

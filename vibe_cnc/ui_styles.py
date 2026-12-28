@@ -38,6 +38,10 @@ def stylesheet(colors: dict) -> str:
     QPushButton#PanelFold:hover {{ background:{colors['FANUC_YELLOW']}; color:#000; }}
     QPushButton#PanelFold:pressed {{ background:#CC9900; color:#000; }}
 
+    /* The state of the program check: a display, in the colour of the worst finding. */
+    QPushButton#CheckState {{ background:#111; border:2px solid #333; font-weight:bold; padding:4px 10px; text-align:left; }}
+    QPushButton#CheckState:hover {{ border-color:#666; }}
+
     /* Control Buttons (Fanuc-Style) */
     QPushButton#CycleStart {{
         background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #00DD00, stop:1 #009900);
@@ -92,7 +96,7 @@ def stylesheet(colors: dict) -> str:
     """
 
 
-def apply_scale(window, base_pt: float, *, editor, assist, snippet, libraries, controls, dock, dro):
+def apply_scale(window, base_pt: float, *, editor, assist, snippet, libraries, controls, dock, findings, dro):
     """Apply the same width and zoom factors to both sides of the window."""
     scale = max(0.9, min(1.6, window.width() / 1600))
     points = base_pt * scale
@@ -125,7 +129,11 @@ def apply_scale(window, base_pt: float, *, editor, assist, snippet, libraries, c
 
     for tab in (*dock.tabs, dock.toggle):
         set_font(tab)
-    if dock.is_folded():
-        dock.set_folded(True)  # Refresh the height limit with the new font.
+    for tab in (*findings.tabs, findings.toggle):
+        set_font(tab, 0.9)
+    set_font(findings.list, 0.85)
+    for panel in (dock, findings):
+        if panel.is_folded():
+            panel.set_folded(True)  # Refresh the height limit with the new font.
     dro.apply_scale(points)
     editor.setViewportMargins(editor.lineNumberAreaWidth(), 0, 0, 0)

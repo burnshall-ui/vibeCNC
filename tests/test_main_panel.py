@@ -45,6 +45,9 @@ class PanelCase(unittest.TestCase):
         QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
                           cls.settings_dir.name)
         cls.module = load_main_module()
+        # The check while typing runs in a thread of its own. The tests of it
+        # turn it on; in the others it would only come at a moment of its own.
+        cls.module.CHECK_DELAY_MS = 3_600_000
         # No test here may reach a server. The window reads the operator's own
         # config.yaml, whose backend may be a paid one; a test that stubbed the
         # wrong method once sent a request to it.
@@ -1144,6 +1147,127 @@ class UnsavedChangesTests(PanelCase):
         told.assert_called_once()
         self.assertTrue(self.win.isVisible())
 
+
+class LiveCheckTests(PanelCase):
+    """The list under the editor follows the program without being asked."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "programs", "O0001_DEMO.nc"), encoding="utf-8") as f:
+            self.CLEAN = f.read()
+        patch = mock.patch.object(self.module, "CHECK_DELAY_MS", 30)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.win = self.window("")
+        self.settle()
+
+    def settle(self):
+        """Until the check has caught up with the program."""
+        check = self.win.live_check
+        for _ in range(500):
+            QTest.qWait(10)
+            if check._running is None and not check._timer.isActive():
+                return
+        self.fail("the check never came to an end")
+
+    def put(self, program):
+        self.win.editor.setPlainText(program)
+        self.settle()
+
+    def test_it_says_what_is_wrong_and_takes_it_back_when_it_is_put_right(self):
+        self.assertIn("no program", self.win.findings.state.text())
+        self.put(self.CLEAN)
+        self.assertIn("no findings", self.win.findings.state.text())
+        self.assertEqual(self.win.findings.list.rowCount(), 0)
+
+        self.put(self.CLEAN.replace("M30", ""))
+
+        rules = [f.rule for f in self.win.findings.findings]
+        self.assertIn("PROGRAM_END", rules)
+        self.assertEqual(self.win.findings.list.rowCount(), len(rules))
+        self.assertIn("error", self.win.findings.state.text())
+        self.assertTrue(self.win.editor.error_lines)
+        self.assertEqual(self.log(self.win), [], "the chat is for what was asked")
+
+        self.put(self.CLEAN)
+        self.assertEqual(self.win.findings.list.rowCount(), 0)
+        self.assertEqual(self.win.editor.error_lines, [])
+        self.put("")
+        self.assertIn("no program", self.win.findings.state.text())
+
+    def test_it_finds_what_the_lint_key_finds(self):
+        bad = self.CLEAN.replace("G21", "").replace("M30", "")
+        self.put(bad)
+        live = self.win.findings.findings
+        self.win.lint_only()
+        self.assertEqual(self.win.findings.findings, live)
+        self.assertEqual(live, self.win.linter.run_all(bad.upper()))
+        # Asked for before the pause is over, it is not done a second time.
+        self.win.editor.setPlainText(self.CLEAN)
+        self.win.lint_only()
+        self.assertIn("no findings", self.win.findings.state.text())
+        with mock.patch.object(self.win.linter, "run_all") as lint:
+            QTest.qWait(100)
+        lint.assert_not_called()
+
+    def test_a_click_goes_to_the_word_in_the_program(self):
+        lines = ["(ü😀)", "N10 G00 X10. Z2."]
+        self.win.editor.setPlainText("\n".join(lines))
+        self.win.findings.show_findings([Diagnostic(2, "ERROR", "TEST", "wrong", token="Z2.",
+                                                    hint="Use another.")])
+        item = self.win.findings.list.visualItemRect(self.win.findings.list.item(0, 1))
+        QTest.mouseClick(self.win.findings.list.viewport(), Qt.MouseButton.LeftButton,
+                         pos=item.center())
+        cursor = self.win.editor.textCursor()
+        self.assertEqual((cursor.blockNumber(), cursor.positionInBlock()), (1, 13))
+        self.assertFalse(cursor.hasSelection())
+        self.assertIn("Use another.", self.win.status.currentMessage())
+
+        self.win._go_to_finding(Diagnostic(1, "ERROR", "TEST", "wrong", token=")"))
+        self.assertEqual(self.win.editor.textCursor().positionInBlock(), 4)     # 😀 is two to Qt
+        self.win._go_to_finding(Diagnostic(99, "ERROR", "TEST", "past the end"))
+        self.assertEqual(self.win.editor.textCursor().blockNumber(), 0)
+
+    def test_it_is_grey_until_the_check_has_caught_up(self):
+        self.put(self.CLEAN)
+        checked = self.win.findings.state.styleSheet()
+        self.win.editor.setPlainText(self.CLEAN + "\n")
+        self.assertNotEqual(self.win.findings.state.styleSheet(), checked)
+        self.settle()
+        self.assertEqual(self.win.findings.state.styleSheet(), checked)
+
+    def test_a_changed_tool_library_is_checked_again(self):
+        self.put(self.CLEAN)
+        with mock.patch.object(self.win.linter, "run_all",
+                               return_value=[Diagnostic(1, "INFO", "TEST", "note")]):
+            self.win.table.model().modelReset.emit()
+            self.settle()
+        self.assertIn("1 note", self.win.findings.state.text())
+        self.assertEqual(self.win.editor.error_lines, [])
+
+    def test_the_simulation_running_does_not_set_it_off(self):
+        self.put(self.CLEAN)
+        with mock.patch.object(self.win.linter, "run_all") as lint:
+            self.start(self.win)
+            for _ in range(6):
+                self.win._sim_step()
+                QTest.qWait(20)
+            self.win.action_reset()
+            self.settle()
+        lint.assert_not_called()
+
+    def test_the_list_comes_back_as_it_was_left(self):
+        self.assertFalse(self.win.findings.is_folded())
+        self.win.findings.set_folded(True)
+        self.assertLess(self.win.findings.height(), 60)
+        self.win._save_state()
+        again = self.window("")
+        self.assertTrue(again.findings.is_folded())
+        again.findings.set_folded(False)
+        again._save_state()
+
+    def test_the_program_gets_most_of_the_height(self):
+        editor, below = self.win.editor_split.sizes()
+        self.assertGreater(editor, 2 * below)
 
 if __name__ == "__main__":
     unittest.main()

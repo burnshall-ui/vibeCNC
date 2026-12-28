@@ -6,10 +6,11 @@
 # one strip below the simulation. A click on a tab opens it; a click on the
 # open tab, or on the button at the end of the row, folds the panel down to its
 # row of tabs, and the simulation gets the height. That button used to be a
-# small arrow in the colour of the tabs, and was overlooked. The window decides what folding means for its splitter -- this
-# says when it happens.
+# small arrow in the colour of the tabs, and was overlooked. FoldSplitter holds
+# such a panel below something else and gives it its height back.
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (QHBoxLayout, QPushButton, QSplitter, QStackedWidget, QVBoxLayout,
+                             QWidget)
 
 # Qt's QWIDGETSIZE_MAX, which PyQt6 does not export: "no maximum".
 NO_MAXIMUM = 16777215
@@ -24,6 +25,11 @@ class FoldPanel(QWidget):
 
     folded_changed = pyqtSignal(bool)
 
+    # What the fold button says and explains; a panel of another kind has its own.
+    fold_text, unfold_text = FOLD, UNFOLD
+    fold_tip = "Fold the panel away; the simulation gets the room (Ctrl+J)"
+    unfold_tip = "Open the panel (Ctrl+J)"
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.tabs = []
@@ -33,7 +39,7 @@ class FoldPanel(QWidget):
         self._bar_layout = QHBoxLayout(self.bar)
         self._bar_layout.setContentsMargins(0, 0, 0, 0)
         self._bar_layout.setSpacing(1)
-        self.toggle = QPushButton(FOLD)
+        self.toggle = QPushButton(self.fold_text)
         self.toggle.setObjectName("PanelFold")
         self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle.clicked.connect(lambda: self.set_folded(not self._folded))
@@ -99,6 +105,31 @@ class FoldPanel(QWidget):
         current = self.stack.currentIndex()
         for index, button in enumerate(self.tabs):
             button.setChecked(not self._folded and index == current)
-        self.toggle.setText(UNFOLD if self._folded else FOLD)
-        self.toggle.setToolTip("Open the panel (Ctrl+J)" if self._folded
-                               else "Fold the panel away; the simulation gets the room (Ctrl+J)")
+        self.toggle.setText(self.unfold_text if self._folded else self.fold_text)
+        self.toggle.setToolTip(self.unfold_tip if self._folded else self.fold_tip)
+
+
+class FoldSplitter(QSplitter):
+    """A widget above a FoldPanel, which opens at the height it was left at."""
+
+    def __init__(self, above: QWidget, panel: FoldPanel, smallest: int):
+        super().__init__(Qt.Orientation.Vertical)
+        self.panel = panel
+        self.smallest = smallest
+        self.panel_height = None    # of the open panel, once the operator has set one
+        self.addWidget(above)
+        self.addWidget(panel)
+        self.setChildrenCollapsible(False)
+        self.splitterMoved.connect(self._remember_height)
+        panel.folded_changed.connect(self._give_height_back)
+
+    def _remember_height(self, _pos=None, _index=None):
+        if not self.panel.is_folded():
+            self.panel_height = self.sizes()[1]
+
+    def _give_height_back(self, folded: bool):
+        if folded:
+            return
+        total = sum(self.sizes())
+        height = self.panel_height or max(total // 4, self.smallest)
+        self.setSizes([max(total - height, 0), height])
