@@ -6,6 +6,12 @@ from .fanuc_blocks import Block
 from .ir import Point
 
 BOX_MODES = ('G90', 'G92', 'G94')
+_MOTION = frozenset({0, 1, 2, 3, 32, 90, 92, 94})
+
+
+def motion_after(block: Block, mode: str) -> str:
+    """The motion mode this block runs in: its own last one, or the one in force."""
+    return next((f'G{g:02d}' for g in reversed(block.g_codes) if g in _MOTION), mode)
 
 
 @dataclass

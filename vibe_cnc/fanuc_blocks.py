@@ -16,10 +16,11 @@ def word(text: str):
     run-together form: a digit and a letter are both word characters, so
     there is no boundary between them."""
     match = re.fullmatch(r'([A-Z])0*(\d+)', text.strip(), re.IGNORECASE)
+    # The control reads past spaces, so G 96 is G96 as well.
     if match is None:
         return re.compile(rf'(?<![A-Z]){re.escape(text.strip())}(?!\d)', re.IGNORECASE)
     letter, number = match.groups()
-    return re.compile(rf'(?<![A-Z]){letter}0*{int(number)}(?!\d)', re.IGNORECASE)
+    return re.compile(rf'(?<![A-Z]){letter}\s*0*{int(number)}(?!\d)', re.IGNORECASE)
 
 
 def code_only(line: str) -> str:
@@ -28,8 +29,10 @@ def code_only(line: str) -> str:
 
 
 # Keep the digits as written. A point, even a trailing one, changes the
-# units of a depth. Only code numbers are compared as integers.
-_WORD = re.compile(r'(?<![A-Z])([A-Z])([-+]?(?:\d+\.?\d*|\.\d+))', re.IGNORECASE)
+# units of a depth. Only code numbers are compared as integers. Spaces inside
+# a word mean nothing to the control: X 30. used to be dropped without a word,
+# and the move with it.
+_WORD = re.compile(r'(?<![A-Z])([A-Z])\s*([-+]?\s*(?:\d+\.?\d*|\.\d+))', re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -93,7 +96,7 @@ def read_blocks(source: str) -> tuple[Block, ...]:
     blocks = []
     for line, raw in enumerate(source.splitlines(), 1):
         code = code_only(raw).strip()
-        words = tuple((key.upper(), text) for key, text in _WORD.findall(code))
+        words = tuple((key.upper(), "".join(text.split())) for key, text in _WORD.findall(code))
         gs = tuple(int(text) for key, text in words if key == "G" and text.isdigit())
         ms = tuple(int(text) for key, text in words if key == "M" and text.isdigit())
         blocks.append(Block(line, raw, code, words, gs, ms))

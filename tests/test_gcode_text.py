@@ -73,6 +73,13 @@ class SyntaxTests(unittest.TestCase):
         self.assertIn(("P100", "Parameter P"), rules.suggest("G71 P"))
 
 
+    def test_words_with_spaces_inside_are_coloured_whole(self):
+        from vibe_cnc.gcode_text import fanuc_spans
+        text = "N 10 G 01 X 30. Z - 5. M 08"
+        self.assertEqual([(text[a:b], role) for a, b, role in fanuc_spans(text)],
+                         [("N 10", "sequence"), ("G 01", "command"), ("X 30.", "parameter"),
+                          ("Z - 5.", "parameter"), ("M 08", "auxiliary")])
+
     def test_compact_words_and_unclosed_comments_without_qt(self):
         from vibe_cnc.controls import load_control
         line = "N1g075X.2(keep M30"

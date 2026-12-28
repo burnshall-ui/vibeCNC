@@ -54,6 +54,81 @@ class SimulationLimitTests(unittest.TestCase):
             self.assertEqual(a.warnings, ())
             self.assertEqual(set(a.modal), {1, 2})
 
+    def limit_word(self, code):
+        limit = GCodeParser(tools={}).analyze(code).limit
+        return limit and limit.word
+
+    def test_every_code_is_simulated_harmless_or_stops(self):
+        # Read past, G53 was drawn to the work zero, G83 as a rapid into the
+        # part and G34 as whatever move came before it.
+        for word in ("G53 X0 Z0", "G83 Z-30 Q5000 F0.1", "G84 Z-10", "G87 X10", "G34 Z-20 F1.5",
+                     "G68", "G112", "G07.1 C30", "G31 Z-5", "G29 X0", "G27 X0", "G28.2 U0", "G51.2"):
+            with self.subTest(word=word):
+                a = GCodeParser(tools={}).analyze(f"G00 X20 Z2\n{word}\nG01 Z-5")
+                self.assertEqual((a.limit.line, len(a.toolpath.moves)), (2, 1))
+        for word in ("G91", "G95", "G43 H1", "G33 Z-5", "G50.7", "G1."):
+            with self.subTest(word=word):
+                limit = GCodeParser(tools={}).analyze(word).limit
+                self.assertEqual((limit.word, limit.reason),
+                                 (word.split()[0], "not a code of G-code system A"))
+        for word in ("G80", "G69", "G67", "G64", "G13.1", "G113", "G05.1 Q1", "G08 P1", "G61",
+                     "G26 P100 Q50 R20", "G04.1", "G50.2", "G09"):
+            with self.subTest(word=word):
+                self.assertIsNone(self.limit_word(word + "\nG01 X5"))
+
+    def test_the_stroke_check_zone_is_no_move(self):
+        a = GCodeParser(tools={}).analyze("G01 X20 Z2\nG22 X200 Z100 I10 K-50\nZ-5")
+        self.assertIsNone(a.limit)
+        self.assertEqual([m.line for m in a.toolpath.moves], [1, 3])
+
+    def test_every_code_of_the_dialect_is_classified(self):
+        from vibe_cnc.fanuc_blocks import read_blocks
+        from vibe_cnc.fanuc_support import NO_EFFECT, SIMULATED, UNSUPPORTED, unknown_g_codes
+        from vibe_cnc.specs import load_specs
+        for code in load_specs().dialect.g_codes:
+            self.assertEqual(unknown_g_codes(read_blocks(code)[0]), [], code)
+        self.assertFalse(SIMULATED & NO_EFFECT or SIMULATED & set(UNSUPPORTED)
+                         or NO_EFFECT & set(UNSUPPORTED))
+
+    def test_macro_statements_stop_but_a_program_name_does_not(self):
+        for code, word in (("#100=30.", "#100"), ("G01 X#101 Z-20.", "#101"), ("G01 X[2*5]", "["),
+                           ("N10 IF [#1 LT 5] GOTO 10", "IF"), ("GOTO20", "GOTO"),
+                           ("WHILE[#1GT0]DO1", "WHILE"), ("END 1", "END"), ("G01 X-#5", "#5")):
+            with self.subTest(code=code):
+                self.assertEqual(self.limit_word("G00 X40\n" + code), word)
+        for code in ("O<SHAFT_#1_DO>", "<WELLE-IF>", "O0001 (IF #1 GOTO)", "N10 G01 X5 ; #1"):
+            with self.subTest(code=code):
+                self.assertIsNone(self.limit_word(code))
+
+    def test_chamfers_and_roundings_written_as_words_stop(self):
+        for code, word in (("G01 X30. ,C1.", ",C"), ("G01 Z-20. , R2.", ",R"), ("G01 X50. ,A45.", ",A"),
+                           ("G01 Z-20. R2.", "R"), ("G01 Z-20. C1.", "C"), ("G01 X50. A45.", "A"),
+                           ("G01 Z-20. I1.", "I"), ("G01 X50. K-1.", "K"),
+                           ("G01 Z-5.\nZ-20. R2.", "R")):       # G01 from the block before
+            with self.subTest(code=code):
+                self.assertEqual(self.limit_word("G00 X40. Z2.\n" + code), word)
+        for code in ("G02 X50. Z-5. R5.", "G01 X50.\nG03 X60. Z-5. I0. K-5.", "G01 F0.2\nG71 U2. R0.5",
+                     "G01 F0.2\nG90 X30. Z-10. R-1.", "G01 F0.2\nM19 R90.", "G00 X50. C90.",
+                     "G01 F0.2\nG40 X50. Z2. I1. K0.", "G01 F0.2\nG75 R0.5\nG04 X1."):
+            with self.subTest(code=code):
+                self.assertIsNone(self.limit_word("G00 X40. Z2.\n" + code))
+
+    def test_a_rounding_inside_a_contour_stops_the_whole_cycle(self):
+        # G01 carries over from one contour row to the next.
+        a = GCodeParser(tools={}).analyze(
+            "G00 X40 Z2\nG71 U1 R0.5\nG71 P10 Q20 U0.4 W0.1\nN10 G01 X20\nZ-10 R2\nN20 X40\nM30")
+        self.assertEqual((a.limit.line, a.limit.stop_before, a.limit.word), (5, 3, "R"))
+        self.assertEqual([m.line for m in a.toolpath.moves], [1])
+
+    def test_spaces_inside_a_word_mean_nothing(self):
+        spaced = GCodeParser(tools={}).analyze("G 01 X 30. Z - 5. F 0.2\nN 10 G00 X\t50.")
+        plain = GCodeParser(tools={}).analyze("G01 X30. Z-5. F0.2\nN10 G00 X50.")
+        self.assertEqual(spaced.toolpath, plain.toolpath)
+        self.assertEqual(len(plain.toolpath.moves), 2)
+        # An address without a number takes nothing from its neighbour.
+        half_typed = GCodeParser(tools={}).analyze("G01 X Z-5.")
+        self.assertEqual(half_typed.toolpath.moves[0].end, (0.0, -5.0))
+
     def test_tool_change_on_cycle_line_updates_tool_before_cycle_moves(self):
         tools = {
             1: {"insert_radius_mm": 0.4, "nose_direction": 2},

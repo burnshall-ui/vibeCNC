@@ -232,13 +232,19 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
 ### Simulation limits
 
 - Simulation supports metric X/Z geometry. It stops before the first
-  executed block with inch input (`G20`), a different plane (`G17`, `G19`)
-  or an unresolved call (`G65`, `M98`). A limit inside a referenced contour
-  stops the entire cycle before its first pass. The plot identifies the
+  executed block it cannot follow: every G-code that is neither simulated
+  nor known to leave the path alone, such as `G20`, `G53`, `G68` or the
+  drilling cycles `G83`–`G89`, calls (`G65`, `M98`, `M198`), macro variables
+  and statements (`#100`, `IF`, `GOTO`), and chamfers, roundings and angles
+  written as words (`,C1.`, `,R2.`, `,A45.`, or `C`, `R`, `A`, `I`, `K` in a `G01`
+  block). Unknown M-codes belong to the machine builder and stop nothing.
+  A limit inside a referenced contour stops the entire cycle before its
+  first pass. The plot identifies the
   unsupported word and line. **The path, remaining stock and collision
   results cover only the earlier moves.** Lint reports
   `SIMULATION_INCOMPLETE` even for snippets and continues source checks.
   Work coordinate labels do not translate the toolpath into machine coordinates.
+- A G-code missing from G-code system A is reported as `UNKNOWN_G_CODE`.
 - The dashed G41/G42 path joins straight moves on inside corners and outside
   up to a right angle. Sharper outside corners and corners with an arc that
   is not tangent stay open.

@@ -52,7 +52,7 @@ def uppercase_code(line: str) -> str:
 # trailing ';') and Fanuc address words even in compact blocks like
 # N620G075X24.P500F0.05 without spaces between words.
 COMMENT_SPANS = re.compile(r'\([^)]*(?:\)|$)|;[^\n]*')
-_WORD = re.compile(r'(?<![A-Z])([A-Z])([-+]?(?:\d+\.?\d*|\.\d+))', re.IGNORECASE)
+_WORD = re.compile(r'(?<![A-Z])([A-Z])\s*([-+]?\s*(?:\d+\.?\d*|\.\d+))', re.IGNORECASE)
 _G_NUM = re.compile(r'\d+(?:\.\d+)?')
 _AXIS_LETTERS = frozenset('XYZUWABCIKR')
 
@@ -60,7 +60,7 @@ _AXIS_LETTERS = frozenset('XYZUWABCIKR')
 def _words(segment, offset):
     for match in _WORD.finditer(segment):
         letter, value = match.groups()
-        letter = letter.upper()
+        letter, value = letter.upper(), "".join(value.split())
         if letter == 'N' and value.isdigit():
             role = 'sequence'
         elif letter == 'G' and _G_NUM.fullmatch(value):

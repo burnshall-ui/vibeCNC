@@ -17,7 +17,7 @@ from .fanuc_cycle_calls import CycleCalls
 from .fanuc_cycles import (PATTERN_PASS_LIMIT, ROUGHING_PASS_LIMIT, box_corners,
                            pattern_passes, roughing_levels, roughing_pass)
 from .fanuc_tools import FANUC_TOOLS
-from .fanuc_modal import BOX_MODES, ModalState
+from .fanuc_modal import BOX_MODES, ModalState, motion_after
 from .ir import Arc, BlockStop, Move, ProgramAnalysis, ProgramEnd, SimulationLimit, ToolChange, Toolpath
 from .tool_data import insert_radius, load_parser_tools, nose_direction_of, nose_offset
 
@@ -30,7 +30,8 @@ from .tool_data import insert_radius, load_parser_tools, nose_direction_of, nose
 # G92 used to sit here too. Its words are cycle parameters, so reading them as
 # one straight move was wrong -- but so is drawing nothing, because the cycle
 # really does cut. It is a modal motion mode now, see _expand_box_cycle.
-NON_MOTION_CODES = frozenset({4, 10, 28, 30, 50, 65, 70, 71, 72, 73, 74, 75, 76})
+# G22 X Z I K is the zone the stored stroke check keeps clear, not a move.
+NON_MOTION_CODES = frozenset({4, 10, 22, 28, 30, 50, 65, 70, 71, 72, 73, 74, 75, 76})
 
 # Cycles recorded in self.cycle rather than self.mode. They are one-shot calls,
 # not motion modes — leaving them modal made every following block invisible.
@@ -251,7 +252,7 @@ class GCodeParser:
             return
 
         # Validate before applying any words, including arguments on a macro call.
-        limit = simulation_limit(line, line_num)
+        limit = simulation_limit(line, line_num, self.mode)
         if limit is not None:
             return limit
 
@@ -263,10 +264,12 @@ class GCodeParser:
                     rows = self._contours.resolve(
                         g, line, lambda *args: contour_warnings.append(args))
                     # A partial contour would turn a missing segment into an invented cut.
+                    mode = self.mode
                     for row in rows or ():
-                        limit = simulation_limit(self.blocks[row - 1], line_num)
+                        limit = simulation_limit(self.blocks[row - 1], line_num, mode)
                         if limit is not None:
                             return limit
+                        mode = motion_after(self.blocks[row - 1], mode)
                     for args in contour_warnings:
                         self._warn(*args)
                     break

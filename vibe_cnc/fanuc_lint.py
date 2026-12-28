@@ -4,6 +4,7 @@ from typing import List
 
 from .diagnostics import ERROR, INFO, WARNING, Diagnostic
 from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, word
+from .fanuc_support import unknown_g_codes
 from .lint_cycles import card_findings, groove_step_findings
 from .lint_machine import clearance_findings, compensation_findings, spindle_findings
 
@@ -137,7 +138,21 @@ class FanucRules:
                                     "No program end: M30 (or M02) is missing.",
                                     hint="End the program with M30, after the retract."))
 
-        # 5) Cycle words, as the cycle cards in specs/ give them: which words
+        # 5) G-codes the control does not have, up to the program end. Said
+        #    apart from the simulation limit they cause: that one is for a
+        #    person to look at, this one can be corrected.
+        for ln in lines:
+            for g in unknown_g_codes(ln):
+                finds.append(Diagnostic(ln.line, ERROR, "UNKNOWN_G_CODE",
+                                        f"{g} is not a code of G-code system A: the control "
+                                        "stops with alarm PS0010.", token=g,
+                                        hint="Replace it with the code of this control. U and W "
+                                             "are the incremental words, G98 and G99 the feed "
+                                             "modes."))
+            if ln.stop is not None and ln.stop.kind == "end":
+                break
+
+        # 6) Cycle words, as the cycle cards in specs/ give them: which words
         #    take no decimal point, and the ranges of their values. Only the
         #    words a block carries are judged: a G71 is two blocks, and F is
         #    modal, so "no F here" says nothing.

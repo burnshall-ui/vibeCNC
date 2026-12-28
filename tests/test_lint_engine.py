@@ -62,6 +62,20 @@ class IncompleteAnalysisTests(unittest.TestCase):
         metric = engine.run_all(prefix + "G01 Z-127 F0.1\nG00 X200 Z200\nM30")
         self.assertEqual([d.line for d in rules(metric, "CHUCK_COLLISION")], [4, 5])
 
+    def test_a_code_the_control_lacks_is_a_finding_of_its_own(self):
+        found = LintEngine(make_cfg()).run_all(
+            "G00 X20 Z2\nG91 G01 X-2 F0.1\nG95 (G43)\nM30\nG77", snippet=True)
+        self.assertEqual([(d.line, d.token, d.severity) for d in rules(found, "UNKNOWN_G_CODE")],
+                         [(2, "G91", "ERROR"), (3, "G95", "ERROR")])
+        self.assertEqual([d.line for d in rules(found, "SIMULATION_INCOMPLETE")], [2])
+        self.assertEqual(rules(LintEngine(make_cfg()).run_all("G53 X0", snippet=True),
+                               "UNKNOWN_G_CODE"), [])
+
+    def test_header_codes_count_with_a_space_inside(self):
+        found = LintEngine(make_cfg(**SHOP_HEADER)).run_all(
+            "G 18 G21 G 40 G80 G97 G 54\nG00 X200 Z200\nM30")
+        self.assertEqual(found, [])
+
     def test_checks_before_limit_and_source_findings_survive(self):
         cfg = make_cfg()
         cfg.data["machine"] = {"chuck_z_limit": -5}
