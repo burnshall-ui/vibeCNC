@@ -4,11 +4,14 @@ Positions and sizes are worked out by hand from the programs. The check was
 also run against a raster model that shares no code with it.
 """
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
+from unittest import mock
 
 from vibe_cnc.gcode_parser import GCodeParser
 from vibe_cnc.lint_engine import LintEngine
-from vibe_cnc.material_check import material_hits
+from vibe_cnc.ir import Toolpath
+from vibe_cnc.material_check import _find_hits, material_hits
 
 TOOLS = {
     1: {"t": 1, "name": "CNMG120408", "type": "turn_rough", "holder": "PCLNR2525",
@@ -33,6 +36,19 @@ def hits(body, blank=BLANK):
 def found(body, blank=BLANK):
     """(line without the blank's, rule) of everything found."""
     return [(h.line - 1, h.diagnostic.rule) for h in hits(body, blank)]
+
+
+class OnceTests(unittest.TestCase):
+    def test_the_plot_and_the_linter_share_one_pass_over_a_program(self):
+        analysis = GCodeParser(tools=TOOLS).analyze(BLANK + "T0101\nG00 X40. Z5.\nZ-20.")
+        with mock.patch("vibe_cnc.material_check._find_hits", wraps=_find_hits) as find:
+            first = material_hits(analysis)
+            self.assertEqual(len(first), 1)
+            self.assertIs(material_hits(analysis), first)
+            find.assert_called_once()
+            # Another tool, another analysis: nothing is carried over.
+            self.assertEqual(material_hits(replace(analysis, toolpath=Toolpath())), ())
+            self.assertEqual(find.call_count, 2)
 
 
 class RapidTests(unittest.TestCase):

@@ -214,7 +214,19 @@ class _Blank:
 
 def material_hits(analysis) -> tuple[MaterialHit, ...]:
     """Everything found, in program order: one rapid per line, and one bar and
-    one tap per tool call -- the next lines would only repeat it."""
+    one tap per tool call -- the next lines would only repeat it.
+
+    Kept with the analysis. The plot marks the hits and the linter reports
+    them, after every pause in the typing, and cutting the blank is by far the
+    longest part of both.
+    """
+    known = vars(analysis)
+    if "_material_hits" not in known:
+        known["_material_hits"] = _find_hits(analysis)
+    return known["_material_hits"]
+
+
+def _find_hits(analysis) -> tuple[MaterialHit, ...]:
     path = analysis.toolpath
     if path.stock is None:
         return ()
