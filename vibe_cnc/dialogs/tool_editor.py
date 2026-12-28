@@ -95,6 +95,14 @@ class ToolEditorDialog(QDialog):
             self.nose_dir_combo.addItem(NOSE_DIRECTION_LABELS[number], number)
         form.addRow("Nose Direction:", self.nose_dir_combo)
 
+        # The linter compares it with the bore a boring tool is sent into.
+        self.min_bore_input = QDoubleSpinBox()
+        self.min_bore_input.setRange(0, 999)
+        self.min_bore_input.setDecimals(2)
+        self.min_bore_input.setSuffix(" mm")
+        self.min_bore_input.setSpecialValueText("(empty)")
+        form.addRow("Min. bore (internal):", self.min_bore_input)
+
         self.holder_input = QLineEdit()
         self.holder_input.setPlaceholderText("e.g. PCLNR2525")
         form.addRow("Holder:", self.holder_input)
@@ -184,6 +192,7 @@ class ToolEditorDialog(QDialog):
         self.d_mm_input.setValue(tool_data.get('d_mm', 0))
         self.width_input.setValue(tool_data.get('width_mm', 0))
         self.insert_radius_input.setValue(tool_data.get('insert_radius_mm', 0))
+        self.min_bore_input.setValue(tool_data.get('min_bore_mm', 0))
         self.holder_input.setText(tool_data.get('holder', ''))
 
         # findData returns -1 for a missing or out-of-range tip number, and
@@ -232,6 +241,8 @@ class ToolEditorDialog(QDialog):
             tool_data["width_mm"] = self.width_input.value()
         if self.insert_radius_input.value() > 0:
             tool_data["insert_radius_mm"] = self.insert_radius_input.value()
+        if self.min_bore_input.value() > 0:
+            tool_data["min_bore_mm"] = self.min_bore_input.value()
         if self.holder_input.text().strip():
             tool_data["holder"] = self.holder_input.text().strip()
         if self.nose_dir_combo.currentData() is not None:

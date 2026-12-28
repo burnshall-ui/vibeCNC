@@ -23,7 +23,9 @@ from vibe_cnc.chuck import CHUCK_UNCONFIGURED, Chuck
 from vibe_cnc.editor_analysis import EditorAnalysis
 from vibe_cnc.controls import DEFAULT_TOOL_FORMAT, Control, load_control
 from vibe_cnc.arc_geometry import arc_thetas, is_full_circle, sample_arc
+from vibe_cnc.diagnostics import ERROR
 from vibe_cnc.ir import Arc, Move, ProgramAnalysis, Toolpath
+from vibe_cnc.material_check import material_hits
 from vibe_cnc.playback import PlaybackIndex
 from vibe_cnc.plot_stock import draw_blank, draw_material
 from vibe_cnc.plot_geometry import closest_line, fit_bounds, fit_limits, origin_label
@@ -408,6 +410,8 @@ class ToolpathPlotWidget(QWidget):
             if show and key not in self._scene:
                 self._put(key, self.ax.plot([z1, z2], [x1, x2],
                                             color=PATH_COLOURS['collision'], linewidth=3,
+                                            marker=None if isinstance(hit, Move) else 'x', markersize=9,
+                                            markeredgewidth=2.5, markevery=[0],
                                             alpha=0.85, zorder=5, label='Collision!'))
             elif not show and key in self._scene:
                 self._drop(key)
@@ -512,10 +516,16 @@ class ToolpathPlotWidget(QWidget):
             notices.append(analysis.limit.message)
         if analysis.chuck_z is None:
             notices.append(CHUCK_UNCONFIGURED)
+        hits = material_hits(analysis)
+        if hits:
+            first = hits[0].diagnostic
+            more = f" ({len(hits) - 1} more, Ctrl+L lists them.)" if len(hits) > 1 else ""
+            notices.append(f"Line {first.line}: {first.message}{more}")
         self.limit_label.setText("\n".join(notices))
         self.limit_label.setVisible(bool(notices))
         self.toolpath = analysis.toolpath
-        self._collisions = analysis.collisions
+        self._collisions = (*analysis.collisions, *([hit.start, hit.end, hit.line] for hit in hits
+                                                    if hit.diagnostic.severity == ERROR))
         self.playback = PlaybackIndex(self.toolpath)
         # Straight collisions refer to the original move by identity.
         self._move_of = {id(move): i for i, move in enumerate(self.toolpath.moves)

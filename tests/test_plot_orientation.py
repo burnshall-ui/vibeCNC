@@ -475,6 +475,27 @@ class PlotViewTests(unittest.TestCase):
         self.assertTrue(self.drawn_with(widget, 'drill'))
         self.assertEqual(widget._tool_point(), (0., 5.))
 
+    def red(self, widget):
+        from vibe_cnc.gcode_plotter import PATH_COLOURS
+        return [(list(line.get_ydata()), [round(z, 1) for z in line.get_xdata()]) for key, artists in widget._scene.items()
+                if key[0] == 'collision' for line in artists if line.get_color() == PATH_COLOURS['collision']]
+
+    def test_a_rapid_into_the_material_is_red_and_named(self):
+        widget = self.tooled("(STOCK D50 L40 Z0)\nT0101\nG00 X40. Z5.\nZ-20.\nX60.")
+        self.assertEqual(self.red(widget)[0], ([40.0, 40.0], [0.0, -20.0]))
+        self.assertFalse(widget.limit_label.isHidden())
+        self.assertIn("Line 4: The rapid to X40 Z-20 runs into the material", widget.limit_label.text())
+        self.assertIn("1 more", widget.limit_label.text())
+        widget.set_live_max_line(3)         # not there yet
+        self.assertEqual(self.red(widget), [])
+        widget.set_live_max_line(4)
+        self.assertEqual(len(self.red(widget)), 1)
+
+    def test_a_sound_program_shows_no_red(self):
+        widget = self.tooled("(STOCK D50 L40 Z0)\nT0101\nG00 X40. Z5.\nG01 Z-20. F0.2\nG00 X60.")
+        self.assertEqual(self.red(widget), [])
+        self.assertNotIn("Line", widget.limit_label.text())
+
     def test_unknown_tool_clears_the_previous_insert_without_a_move(self):
         widget = self.tooled("T0101\nG00 X40. Z1.\nT9901")
         widget.set_live_max_line(2)

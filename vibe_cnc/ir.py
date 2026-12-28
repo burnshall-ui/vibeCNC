@@ -64,10 +64,11 @@ class ToolChange:
 
 @dataclass(frozen=True)
 class Stock:
-    """The blank, from a (STOCK D.. L.. Z..) comment."""
+    """The blank, from a (STOCK D.. L.. Z.. B..) comment."""
     diameter: float
     length: float
     z_front: float                      # the face; 0 when the comment names none
+    bore: float = 0.0                   # diameter of a bore right through; 0 for solid
 
 
 @dataclass(frozen=True)

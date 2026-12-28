@@ -60,6 +60,7 @@
         "f_max": 0.15
       },
       "insert_radius_mm": 0.4,
+      "min_bore_mm": 16.0,
       "holder": "A12M-SCLCR06",
       "nose_direction": 3
     },

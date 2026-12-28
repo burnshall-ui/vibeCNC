@@ -114,8 +114,8 @@ def read_stock(gcode: str) -> Stock | None:
 
     NC code does not say what the blank looks like -- the control never
     needed to know -- so this is stated rather than guessed: D is the
-    diameter, L the length, and Z the front face (default 0, the
-    programmed zero). Without a valid comment there is no stock, and the
+    diameter, L the length, Z the front face (default 0, the programmed
+    zero) and B the bore of a tube (default none). Without a valid comment there is no stock, and the
     plotter draws none, because a silhouette inferred from the toolpath
     would look authoritative while being a guess.
     """
@@ -129,5 +129,7 @@ def read_stock(gcode: str) -> Stock | None:
         if diameter is None or length is None or diameter <= 0 or length <= 0:
             continue
         front = _stock_word(words, 'Z')
-        return Stock(diameter, length, 0.0 if front is None else front)
+        bore = _stock_word(words, 'B') or 0.0
+        return Stock(diameter, length, 0.0 if front is None else front,
+                     bore if 0.0 < bore < diameter else 0.0)
     return None

@@ -190,6 +190,20 @@ def blade_width(tool):
     return width if math.isfinite(width) and width > 0 else None
 
 
+def _positive(tool, field):
+    try:
+        value = float((tool or {}).get(field))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def min_bore(tool):
+    """The smallest bore in mm an internal tool is made for, min_bore_mm in
+    the record, or None when it does not say."""
+    return _positive(tool, "min_bore_mm")
+
+
 _THREAD = re.compile(r"(?<![A-Z0-9])M(\d+(?:\.\d+)?)\s*[Xx]\s*(\d+(?:\.\d+)?)")
 
 

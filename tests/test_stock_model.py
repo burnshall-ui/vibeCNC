@@ -534,6 +534,21 @@ class SampleArcTests(unittest.TestCase):
 
 
 
+class TubeTests(unittest.TestCase):
+    def stock(self, comment):
+        from vibe_cnc.fanuc_blocks import read_stock
+        return read_stock(f"({comment})")
+
+    def test_the_comment_may_name_a_bore(self):
+        self.assertEqual(self.stock("STOCK D60 L50 Z1 B20.5"), Stock(60.0, 50.0, 1.0, 20.5))
+        for comment in ("STOCK D60 L50", "STOCK D60 L50 B0", "STOCK D60 L50 B60", "STOCK D60 L50 BAR"):
+            self.assertEqual(self.stock(comment), Stock(60.0, 50.0, 0.0), comment)
+
+    def test_a_tube_is_hollow_from_end_to_end(self):
+        model = StockModel(Stock(60.0, 50.0, 0.0, 20.0))
+        self.assertEqual((model.at(-1), model.at(-49)), ((20, 60), (20, 60)))
+
+
 class SweepTests(unittest.TestCase):
     def test_every_way_round_gives_the_same_cut(self):
         # The edge behind the tip rises 5 degrees from the end nearer the chuck.

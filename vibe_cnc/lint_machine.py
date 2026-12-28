@@ -141,6 +141,9 @@ def drilling_findings(analysis) -> List[Diagnostic]:
         if (move.purpose != "rapid" and before is not None and before.purpose == "rapid"
                 and before.line == move.line and analysis.modal[move.line].get("drill")
                 and move.end[1] < z):
+            if path.stock and abs(x) < path.stock.bore:
+                before = move
+                continue
             front = min([face] + [cut_z for cut_x, cut_z in ends if cut_x <= x + 1e-6])
             if z < front - 1e-6:
                 assumed = "" if path.stock else " (no STOCK comment, so the face is taken at Z0)"

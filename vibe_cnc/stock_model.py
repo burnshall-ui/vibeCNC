@@ -133,7 +133,7 @@ class StockModel:
         self.cell = length / cells
         self.z = [self.z_back + (i + 0.5) * self.cell for i in range(cells)]
         self.outer = [self.diameter / 2.0] * cells
-        self.inner = [0.0] * cells
+        self.inner = [float(stock.bore) / 2.0] * cells
 
     def cut(self, start, end, body: Body):
         """Removes what `body` sweeps through on a straight move.

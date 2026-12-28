@@ -3,6 +3,7 @@ from typing import List
 from .chuck import Chuck
 from .diagnostics import ERROR, SIMULATION_INCOMPLETE, Diagnostic
 from .ir import Move, ProgramAnalysis
+from .material_check import material_hits
 from .controls import Control, load_control
 from .specs import SpecError, control_of
 
@@ -46,6 +47,10 @@ class LintEngine:
             if self.chuck.face is not None:
                 finds.extend(self._collisions(analysis))
             finds.extend(self.rules.clearance_findings(analysis, snippet))
+            # A cycle's own rule says more about the same rapid.
+            named = {f.line for f in finds if f.rule == "DRILL_R_IN_MATERIAL"}
+            finds.extend(hit.diagnostic for hit in material_hits(analysis)
+                         if hit.diagnostic.rule != "RAPID_IN_MATERIAL" or hit.line not in named)
         else:
             # The checks that need the toolpaths did not run. Saying nothing
             # let such a program come out lint clean -- "no known faults"

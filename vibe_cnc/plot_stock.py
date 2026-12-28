@@ -37,7 +37,7 @@ def draw_blank(ax, stock, mirror, label_color):
         ax.add_patch(patches.Rectangle((z_back, -diameter), stock.length,
                                        diameter, gid='stock_view', **blank))
     # At the far end, clear of the rapids that arrive at the front face.
-    ax.text(z_back, diameter, f" STOCK Ø{diameter:g} × {stock.length:g}",
+    ax.text(z_back, diameter, f" STOCK Ø{diameter:g}{f'/Ø{stock.bore:g}' if stock.bore else ''} × {stock.length:g}",
             ha='left', va='bottom', color=label_color, fontsize=7, clip_on=True)
 
 

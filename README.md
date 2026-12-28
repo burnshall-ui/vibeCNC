@@ -69,7 +69,8 @@ Settings are saved locally. Existing configurations keep their own values.
 
 1. Open [fanuc_stops.nc](tests/fixtures/fanuc_stops.nc) with **Ctrl+O**.
    The `(STOCK D34 L50 Z0.5)` comment defines a 34 mm diameter blank,
-   50 mm long, with its front face at Z0.5. You can inspect the blank
+   50 mm long, with its front face at Z0.5. `B20` adds the bore of a tube.
+   You can inspect the blank
    even before adding moves to a new program.
 2. Turn off **SINGLE BLOCK**, turn on **OPT STOP** and press **CYCLE START**.
    Playback pauses at `N110 M01`. Resume to reach `N120 M00`, which always
@@ -198,6 +199,7 @@ calls and stays silent inside comments.
 | Turning | ISO holder code in `holder` and insert code at the start of `name`, e.g. `PCLNR2525` and `CNMG1204...` |
 | Drill | Diameter in `d_mm` |
 | Grooving or parting blade | `width_mm` and a corner reference without a tip number |
+| Boring bar | Holder code with the bar's diameter in front, e.g. `A12M-SCLCR06`; `min_bore_mm` for the fit check |
 | Threading | Laydown insert and holder codes, e.g. `LT16ERAG60` and `LSASR2525M16` |
 
 Nose radius compensation uses `insert_radius_mm` and the FANUC tip number
@@ -270,8 +272,15 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
   radius or inconsistent endpoint radii and skips cycles using those arcs.
   Run local lint to see errors. These paths are incomplete, so their
   remaining stock and collision results are incomplete too.
-- The chuck check uses the configured chuck boundary. It does not check
-  rapid moves against remaining stock or model turret swing clearance.
+- The chuck check uses the configured chuck boundary. It does not model
+  turret swing clearance.
+- With a `STOCK` comment, rapid moves are checked against the material left by
+  then, and shown in red. The check looks at the programmed point, both corners
+  of a blade and the full width of a drill, not at the rest of insert and holder.
+  It also reports a boring bar that does not fit its bore (the diameter from
+  the holder code, `A12M-…`, and the minimum bore in the tool table) and a tap
+  without a hole of its size and depth. Where a thread or a tool of unknown
+  shape has cut, nothing is reported. **No finding is no proof of a safe program.**
 - The material model estimates insert clearance from the tool codes and
   uses a square shoulder when those details are unavailable. Drills use a
   118° point. Radial blades cut their specified width towards the chuck.

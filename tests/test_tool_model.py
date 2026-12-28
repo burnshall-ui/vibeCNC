@@ -162,6 +162,20 @@ class ToolEditorIntegrationTests(unittest.TestCase):
         self.assertEqual(self.model.index(0, 3).data(), "12")
         self.assertEqual(self._dialog(5).offset_input.value(), 12)
 
+    def test_the_smallest_bore_survives_an_edit(self):
+        tool_data.save_tools_json({"tool_table": [
+            {"t": 9, "name": "Bar", "type": "boring", "holder": "A12M-SCLCR06", "min_bore_mm": 16.0}]})
+        self.model.reload()
+        dialog = self._dialog(9)
+        self.assertEqual(dialog.min_bore_input.value(), 16.0)
+        dialog.name_input.setText("Boring bar")
+        dialog.save_tool()
+        self.assertEqual(self.model.get_tool_info(9)["min_bore_mm"], 16.0)
+        dialog = self._dialog(9)
+        dialog.min_bore_input.setValue(0)
+        dialog.save_tool()
+        self.assertNotIn("min_bore_mm", self.model.get_tool_info(9))
+
     def test_out_of_range_station_must_be_corrected_before_saving(self):
         record = {"t": 1000, "name": "Drill"}
         tool_data.save_tools_json({"tool_table": [record]})
