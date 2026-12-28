@@ -33,6 +33,12 @@
   between them. Grooves set apart on purpose are the exception.
 - `G4` dwell: ≤ 5 s without a comment, otherwise document it.
 
+## Cutting data
+- Depth of cut, feed and cutting speed stay within `limits` of the tool in the tool
+  table. `ap_max` is measured **in diameter**: `2.0` allows 1 mm per side, so `U1.` in
+  the first block of `G71`. `f_max` is in mm per revolution, for threading tools
+  the largest lead, and `vc_max` in m/min. A limit of 0 is not set.
+
 ## Safe sequence
 - Start the spindle (`M03`/`M04`) before the first cutting move or cycle, and again
   after every `M05`.

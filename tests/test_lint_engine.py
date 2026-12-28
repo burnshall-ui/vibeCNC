@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from tests.plain_tools import without_limits
 from vibe_cnc import tool_data
 from vibe_cnc.diagnostics import Diagnostic, blocking, errors, is_lint_clean, summary, weight
 from vibe_cnc.lint_engine import LintEngine, is_snippet
@@ -20,6 +21,12 @@ SHOP_HEADER = {
     "require_units": "G21",
     "require_origin": "G54",
 }
+
+
+def setUpModule():
+    patch_tools = without_limits()
+    patch_tools.start()
+    unittest.addModuleCleanup(patch_tools.stop)
 
 
 def make_cfg(**policy_overrides):

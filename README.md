@@ -34,7 +34,8 @@ system A), with a rule-based checker and optional AI review and generation.
   G41/G42 tool nose radius compensation, and chamfers and roundings
   written as `,C` and `,R`.
 - **Local lint** for header codes, units, work offset, spindle limits,
-  retraction, cycle words, contours, protected M-codes and chuck collisions.
+  retraction, cycle words, contours, protected M-codes, chuck collisions, and
+  depth of cut, feed and cutting speed against the limits in the tool table.
   Findings include a severity, a rule ID and, where available, a suggested fix.
   The list under the editor follows the program while you type. Click
   a finding to go to its line.
@@ -200,7 +201,10 @@ offsets 00–99. These are simulator limits. Check the station and offset
 against your control. Double-clicking a row and completing `T05` both insert
 `T0512` for station 5 with offset 12. The parser uses station 5 for tool
 geometry. The last two digits select the offset in the written call.
-Choose speed and feed separately for the operation.
+Choose speed and feed separately for the operation. The limits of a tool are
+what the lint compares them with: `vc_max` in m/min, `f_max` in mm per
+revolution (the largest lead of a threading tool), and `ap_max`, the depth of cut
+**in diameter**, so 2 mm are 1 mm per side. A limit of 0 is not checked.
 
 A missing `offset` field in an older record defaults to 01. An explicit
 zero stays 00. An invalid offset appears as `?` in the table. Correct it
@@ -296,6 +300,11 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
   the holder code, `A12M-…`, and the minimum bore in the tool table) and a tap
   without a hole of its size and depth. Where a thread or a tool of unknown
   shape has cut, nothing is reported. **No finding is no proof of a safe program.**
+- Depth of cut is measured on that material too, across the feed and held over at
+  least 1 mm. Drills, blades and threads have no depth limit. Moves through the
+  air are not judged. Without a `STOCK` comment only cycles are checked: their
+  feed and speed, and the `U` or `W` of `G71` and `G72`. A tool of unknown shape
+  is not checked.
 - The material model estimates insert clearance from the tool codes and
   uses a square shoulder when those details are unavailable. Drills use a
   118° point. Radial blades cut their specified width towards the chuck.

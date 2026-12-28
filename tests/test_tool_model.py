@@ -318,6 +318,23 @@ class ToolEditorNoseDirectionTests(unittest.TestCase):
                    for i in range(dialog.nose_dir_combo.count())]
         self.assertEqual(offered, [None] + list(range(10)))
 
+    def test_limits_a_record_does_not_have_are_not_made_up(self):
+        # The program check compares with them, so 150 m/min out of nowhere
+        # would be reported as the tool's.
+        payload = tool_data.load_tools_json()
+        payload["tool_table"][1].pop("limits", None)
+        payload["tool_table"][0]["limits"] = {"vc_max": 90, "ap_max": 1.5, "f_max": 0.12}
+        tool_data.save_tools_json(payload)
+        self.model.reload()
+        for row, wanted in ((1, (None, None, None)), (0, (90.0, 1.5, 0.12))):
+            number = payload["tool_table"][row]["t"]
+            dialog = self._dialog(tool_num=number)
+            self.assertEqual(dialog.ap_max_input.text() == "(not checked)", row == 1)
+            dialog.save_tool()
+            record = self.model.get_tool_info(number)
+            self.assertEqual(tuple(tool_data.cutting_limit(record, name)
+                                   for name in ("vc_max", "ap_max", "f_max")), wanted)
+
     def test_a_chosen_tip_number_is_written_to_the_library(self):
         dialog = self._dialog(tool_num=1)
         dialog.nose_dir_combo.setCurrentIndex(dialog.nose_dir_combo.findData(2))

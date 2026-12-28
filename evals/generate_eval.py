@@ -58,13 +58,15 @@ class Task:
 
 # What a shop asks for, every value a program needs given, so a model has no
 # reason to invent one. Programs and pieces of programs, English and German.
+# Depths of cut stay within ap_max of T01, 2 mm in diameter: until 2026-12-28 two
+# tasks asked for more, which the linter reports now.
 TASKS = [
     Task("thread_m20",
          "Cut an external M20x2.5 thread, 30 mm long, with G76. Threading tool T0303, "
          "start the cycle from X24. Z5."),
     Task("g71_shaft",
          "Rough a shaft from Ø50 stock with G71, then finish it with G70: Ø40 for 30 mm "
-         "from the face at Z0, then Ø30 for the first 15 mm. Roughing T0101, 2 mm depth of "
+         "from the face at Z0, then Ø30 for the first 15 mm. Roughing T0101, 1 mm depth of "
          "cut, F0.25; finishing T0202, F0.1, allowance 0.4 in X and 0.1 in Z."),
     Task("groove_g75",
          "Cut a groove to Ø25 at Z-20 with G75 on a Ø40 bar, 3 mm grooving tool T0505, "
@@ -86,7 +88,7 @@ TASKS = [
     Task("g72_face",
          "Rough a stepped face with G72 on a Ø80 bar whose face is at Z0: outside Ø40 "
          "face it down to Z-10, inside Ø40 down to Z-5, so a Ø40 boss stands 5 mm proud. "
-         "T0101, 1.5 mm depth of cut, F0.2, finishing allowance 0.2 in X and 0.1 in Z."),
+         "T0101, 1 mm depth of cut, F0.2, finishing allowance 0.2 in X and 0.1 in Z."),
     Task("g73_blank",
          "Rough a forged blank with G73 in 4 passes, 3 mm stock in X (radius) and 2 mm in "
          "Z: contour Ø30 to Z-20, then Ø45 to Z-35. T0101, F0.2, then finish with G70."),

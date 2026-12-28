@@ -198,6 +198,13 @@ def _positive(tool, field):
     return value if math.isfinite(value) and value > 0 else None
 
 
+def cutting_limit(tool, name):
+    """vc_max (m/min), f_max (mm per revolution) or ap_max (mm in diameter) of a
+    record, or None where it is not set: missing, 0, or not a number."""
+    limits = (tool or {}).get("limits")
+    return _positive(limits, name) if isinstance(limits, dict) else None
+
+
 def min_bore(tool):
     """The smallest bore in mm an internal tool is made for, min_bore_mm in
     the record, or None when it does not say."""

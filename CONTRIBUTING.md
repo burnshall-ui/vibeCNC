@@ -69,7 +69,7 @@ python3 -m unittest tests.test_lint_engine tests.test_gcode_parser \
     tests.test_tool_shape tests.test_readout tests.test_ir tests.test_editor_analysis \
     tests.test_control_contract tests.test_plot_geometry tests.test_playback \
     tests.test_assist_format tests.test_program_file tests.test_corners \
-    tests.test_drilling tests.test_material_check
+    tests.test_drilling tests.test_material_check tests.test_cutting_data
 
 # 2. Everything, including the Qt tests (needs requirements.txt)
 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests
@@ -84,6 +84,8 @@ In PowerShell, set `$env:QT_QPA_PLATFORM = "offscreen"` before running
 [CI](.github/workflows/ci.yml) lists modules explicitly. Add each new
 module to either `core` or `gui`. Keep the command above in sync with
 `core`. Local discovery can pass while CI silently omits a new module.
+Tests of programs that must be clean read the tool table through
+[plain_tools.py](tests/plain_tools.py), so a changed cutting limit breaks none.
 The AI tests use test doubles. Live model comparisons are separate
 [evals](docs/evals.md).
 

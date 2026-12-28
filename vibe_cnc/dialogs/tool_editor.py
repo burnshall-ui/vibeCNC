@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
 )
 
 from vibe_cnc.tool_data import (
+    cutting_limit,
     NOSE_DIRECTION_LABELS,
     parse_tool_number,
     save_tools_json,
@@ -110,7 +111,7 @@ class ToolEditorDialog(QDialog):
         layout.addLayout(form)
 
         # --- Limits Section ---
-        layout.addWidget(QLabel("<b>Machining Limits:</b>"))
+        layout.addWidget(QLabel("<b>Machining Limits</b> (the program check compares with them):"))
         limits_form = QFormLayout()
 
         self.vc_max_input = QDoubleSpinBox()
@@ -125,14 +126,19 @@ class ToolEditorDialog(QDialog):
         self.ap_max_input.setDecimals(2)
         self.ap_max_input.setSuffix(" mm")
         self.ap_max_input.setValue(2.0)
-        limits_form.addRow("Ap max (DOC):", self.ap_max_input)
+        self.ap_max_input.setToolTip("Depth of cut measured in diameter: 2 mm are 1 mm per side.\n"
+                                     "Not used for drills, blades and threads.")
+        limits_form.addRow("Ap max (in diameter):", self.ap_max_input)
 
         self.f_max_input = QDoubleSpinBox()
         self.f_max_input.setRange(0, 9.99)
         self.f_max_input.setDecimals(3)
         self.f_max_input.setSuffix(" mm/rev")
         self.f_max_input.setValue(0.25)
+        self.f_max_input.setToolTip("For a threading tool or a tap, the largest lead.")
         limits_form.addRow("F max (Feed):", self.f_max_input)
+        for limit in (self.vc_max_input, self.ap_max_input, self.f_max_input):
+            limit.setSpecialValueText("(not checked)")
 
         layout.addLayout(limits_form)
 
@@ -200,10 +206,10 @@ class ToolEditorDialog(QDialog):
         nose = tool_data.get('nose_direction')
         self.nose_dir_combo.setCurrentIndex(max(self.nose_dir_combo.findData(nose), 0))
 
-        limits = tool_data.get('limits', {})
-        self.vc_max_input.setValue(limits.get('vc_max', 150))
-        self.ap_max_input.setValue(limits.get('ap_max', 2.0))
-        self.f_max_input.setValue(limits.get('f_max', 0.25))
+        # A limit the record does not have is not made up: the check would use it.
+        for name, field in (("vc_max", self.vc_max_input), ("ap_max", self.ap_max_input),
+                            ("f_max", self.f_max_input)):
+            field.setValue(cutting_limit(tool_data, name) or 0.0)
 
     def save_tool(self):
         t = self.t_input.value()

@@ -90,5 +90,7 @@ Those runs used a larger local program set. The change to face-based
 retract checks subsequently reduced eligible mutations from 28 to 25 per
 repeat on that set. A fresh checkout ships only [O0001_DEMO.nc](../programs/O0001_DEMO.nc)
 under `programs/`. Compare counts only for matching case lists.
+On 2026-12-28 the depth of cut in two generation tasks went down to what the
+tool table allows, since the linter now reports a deeper one.
 Several generation tasks also resemble the cycle-card examples. A model
 can reuse those examples, which limits conclusions about unfamiliar parts.

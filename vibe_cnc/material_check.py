@@ -9,6 +9,9 @@ looked at on the way:
 - a boring bar whose back meets the other side of the bore;
 - a tap that goes where the hole is too small or not deep enough.
 
+The same walk measures how deep every line cuts; what a tool may cut is
+judged elsewhere (lint_cutting).
+
 Only what is certain is reported. The insert and the holder are not checked,
 beyond that point. Where a tool cut whose shape the table does not give, or a
 thread was cut, the material is not known any more and nothing is said about
@@ -18,7 +21,8 @@ collisions.
 
 import bisect
 import math
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 
 from .arc_geometry import sample_arc
 from .diagnostics import ERROR, WARNING, Diagnostic
@@ -35,6 +39,13 @@ MARGIN = 0.1
 UNKNOWN_REACH = 10.0
 # A tap has its full width after at most this many threads.
 TAP_LEAD = 6.0
+# A depth of cut counts when it is held over this way, in mm. Where a pass runs
+# up to a shoulder, the last tenths meet the whole height of the wall.
+HELD = 1.0
+# How close together the depth along a move is measured, in mm.
+SAMPLE = 0.1
+# An axial depth is not followed further than this, in mm.
+DEEPEST = 20.0
 
 
 @dataclass(frozen=True)
@@ -47,6 +58,23 @@ class MaterialHit:
     @property
     def line(self) -> int:
         return self.diagnostic.line
+
+
+@dataclass(frozen=True)
+class Cut:
+    """The most that one line takes off, with the tool it runs with."""
+    line: int
+    tool: int
+    call: int                   # the line of the tool call
+    diameter: float             # largest that was cut at; for a drill or a tap, its own
+    depth: float | None         # in mm at right angles to the feed; None: not measured
+    axial: bool = False         # the depth lies along Z, as in facing
+
+
+@dataclass(frozen=True)
+class _Result:
+    hits: tuple
+    cuts: tuple
 
 
 class _Blank:
@@ -100,6 +128,64 @@ class _Blank:
         if False in held[back:]:
             gap = held.index(False, back)
             model.outer[gap:] = [0.0] * (len(held) - gap)
+
+    # --- measuring -------------------------------------------------------
+
+    def depths(self, start, end, body):
+        """(depth, way, radius, axial) along a straight move of a turning tool
+        or a boring bar, before it is cut: how much stands in its way."""
+        (r0, z0), (r1, z1) = (start[0] / 2.0, start[1]), (end[0] / 2.0, end[1])
+        dr, dz = r1 - r0, z1 - z0
+        way = math.hypot(dr, dz)
+        if way < 1e-9:
+            return []
+        outside = body.kind == "outer"
+        model, stride = self.model, max(1, round(SAMPLE / self.model.cell))
+        ahead = body.towards * dz < 0.0         # the tip goes first
+        inwards = dr < 0.0 if outside else dr > 0.0
+        if abs(dz) >= abs(dr):
+            cells = self._cells(min(z0, z1), max(z0, z1))
+            if not ahead or not cells:
+                return [(0.0, way, 0.0, False)]
+            picked = cells[::stride]
+            samples = []
+            for i in picked if dz > 0.0 else reversed(picked):
+                r = r0 + dr * (model.z[i] - z0) / dz
+                depth = 0.0
+                if self._solid(i):
+                    depth = (model.outer[i] - max(r, model.inner[i], 0.0) if outside
+                             else min(r, model.outer[i]) - model.inner[i])
+                samples.append((max(depth, 0.0) * abs(dz) / way, way / len(picked), r, False))
+            return samples
+        if not inwards:
+            return [(0.0, way, 0.0, False)]
+        count = max(1, math.ceil(abs(dr) / SAMPLE))
+        behind = max(z0, z1) if body.towards > 0 else min(z0, z1)
+        samples = []
+        for n in range(count):
+            r = r0 + dr * (n + 0.5) / count
+            samples.append((self._behind(r, behind, body) * abs(dr) / way, way / count, r, True))
+        return samples
+
+    def _behind(self, r, z, body):
+        """How far material reaches along Z from the tip at radius r, at least."""
+        model = self.model
+        slope = math.tan(math.radians(body.trailing_deg)) * (1.0 if body.kind == "outer" else -1.0)
+        if body.towards > 0:
+            cells = range(bisect.bisect_left(model.z, z), len(model.z))
+        else:
+            cells = range(bisect.bisect_right(model.z, z) - 1, -1, -1)
+        count = 0
+        for i in cells:
+            edge = r + abs(model.z[i] - z) * slope
+            if (not self._solid(i) or not model.inner[i] < max(edge, 1e-6) < model.outer[i]
+                    or count * model.cell > DEEPEST):
+                break
+            count += 1
+        return max(0.0, (count - 1) * model.cell)
+
+    def left(self):
+        return sum(self.model.outer) - sum(self.model.inner)
 
     # --- looking ---------------------------------------------------------
 
@@ -212,27 +298,83 @@ class _Blank:
         return None
 
 
+class _CutLog:
+    """Collects the cuts line by line, and the depth each of them holds."""
+
+    def __init__(self):
+        self.cuts = {}
+        self._run = []          # depths measured without a break
+        self._key = self._at = None
+
+    def add(self, move, tool, call, diameter, samples=None):
+        """samples: None where the depth of this tool is not measured."""
+        if self._key != (move.line, tool, call) or self._at != move.start:
+            self.close()
+        self._key, self._at = (move.line, tool, call), move.end
+        if samples is not None:
+            self._run += samples
+            touched = [r for depth, _way, r, _axial in samples if depth > 0.0]
+            if not touched:
+                return
+            diameter = 2.0 * max(touched)
+        known = self.cuts.get(self._key)
+        self.cuts[self._key] = Cut(*self._key, max(diameter, known.diameter if known else 0.0),
+                                   known.depth if known else None if samples is None else 0.0,
+                                   known.axial if known else False)
+
+    def close(self):
+        """The depth held over HELD: the shallowest in a stretch of that
+        length, of the stretch where that is the most."""
+        run, self._run = self._run, []
+        known = self.cuts.get(self._key)
+        if known is None or not run or max(run)[0] <= known.depth:
+            return
+        best, axial = known.depth, known.axial
+        window, way, first = deque(), 0.0, 0
+        for i, (depth, length, _r, _axial) in enumerate(run):
+            while window and run[window[-1]][0] >= depth:
+                window.pop()
+            window.append(i)
+            way += length
+            while way - run[first][1] >= HELD - 1e-9:
+                way -= run[first][1]
+                first += 1
+            while window[0] < first:
+                window.popleft()
+            if way >= HELD - 1e-9 and run[window[0]][0] > best:
+                best, axial = run[window[0]][0], run[window[0]][3]
+        self.cuts[self._key] = replace(known, depth=best, axial=axial)
+
+
 def material_hits(analysis) -> tuple[MaterialHit, ...]:
     """Everything found, in program order: one rapid per line, and one bar and
-    one tap per tool call -- the next lines would only repeat it.
+    one tap per tool call -- the next lines would only repeat it."""
+    return _walked(analysis).hits
 
-    Kept with the analysis. The plot marks the hits and the linter reports
+
+def material_cuts(analysis) -> tuple[Cut, ...] | None:
+    """What every line cuts, in program order. Lines in the air are not among
+    them, nor those of a tool whose shape is not known. None without a blank."""
+    return _walked(analysis).cuts if analysis.toolpath.stock is not None else None
+
+
+def _walked(analysis) -> _Result:
+    """Kept with the analysis. The plot marks the hits and the linter reports
     them, after every pause in the typing, and cutting the blank is by far the
-    longest part of both.
-    """
+    longest part of both."""
     known = vars(analysis)
-    if "_material_hits" not in known:
-        known["_material_hits"] = _find_hits(analysis)
-    return known["_material_hits"]
+    if "_material" not in known:
+        known["_material"] = _walk(analysis)
+    return known["_material"]
 
 
-def _find_hits(analysis) -> tuple[MaterialHit, ...]:
+def _walk(analysis) -> _Result:
     path = analysis.toolpath
     if path.stock is None:
-        return ()
+        return _Result((), ())
     blank = _Blank(path.stock)
     changes = ToolChangeIndex(path)
-    found, told = [], set()
+    found, told, log = [], set(), _CutLog()
     shapes = {}
     for move in path.moves:
         change = changes.change_at(move.line)
@@ -254,13 +396,34 @@ def _find_hits(analysis) -> tuple[MaterialHit, ...]:
                 if hit is not None:
                     told.add(("tap", call))
                     found.append(hit)
-            blank.apply(move, body, tap)
+            _cut(blank, move, body, tap, log, number, call[0])
         if ("bar", call) not in told and not isinstance(move, Arc):
             hit = _bar(blank, move, tool, body, number)
             if hit is not None:
                 told.add(("bar", call))
                 found.append(hit)
-    return tuple(found)
+    log.close()
+    return _Result(tuple(found), tuple(log.cuts.values()))
+
+
+def _cut(blank, move, body, tap, log, tool, call):
+    """Takes the cut off the blank, and logs what it was."""
+    if tap is not None or move.purpose == "thread":
+        if min(move.start[1], move.end[1]) < blank.model.z_front:
+            log.add(move, tool, call, tap[0] if tap else max(abs(move.start[0]), abs(move.end[0])))
+        blank.apply(move, body, tap)
+    elif body.kind in ("outer", "inner"):
+        points = sample_arc(move) if isinstance(move, Arc) else [move.start, move.end]
+        log.add(move, tool, call, 0.0, [sample for start, end in zip(points, points[1:])
+                                        for sample in blank.depths(start, end, body)])
+        blank.apply(move, body, tap)
+    else:
+        before = blank.left()
+        blank.apply(move, body, tap)
+        if before - blank.left() > 1e-6:
+            wide = max(abs(move.start[0]), abs(move.end[0]))
+            log.add(move, tool, call, 2.0 * body.radius if body.kind == "drill"
+                    else min(wide, blank.model.diameter))
 
 
 def _rapid(blank, move, body, tap):

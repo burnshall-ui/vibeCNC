@@ -12,10 +12,17 @@ import unittest
 from types import SimpleNamespace
 
 from evals import review_eval as ev
+from tests.plain_tools import without_limits
 from vibe_cnc.analysis_prompt import (FORMAT_RULES, MAX_CODE_CHARS, build_analysis_prompt,
                                        code_for_review, cut_note)
 from vibe_cnc.specs import load_specs
 from vibe_cnc.lint_engine import LintEngine
+
+def setUpModule():
+    patch_tools = without_limits()
+    patch_tools.start()
+    unittest.addModuleCleanup(patch_tools.stop)
+
 
 SHOP = {
     "require_header_codes": ["G18", "G40", "G80", "G97"],
