@@ -3,7 +3,7 @@ import math
 import unittest
 
 from vibe_cnc.stock_model import NO_BODY, Body, body_for
-from vibe_cnc.tool_shape import (ThreadingTool, TurningTool, blade_outline, drill_outline,
+from vibe_cnc.tool_shape import (ThreadingTool, TurningTool, bar_diameter, blade_outline, drill_outline,
                                  holder_code, insert_code, thread_outline, threading_tool,
                                  turning_outline, turning_tool)
 
@@ -87,6 +87,23 @@ class OutlineTests(unittest.TestCase):
             with self.subTest(part=name):
                 self.assertGreaterEqual(min(dz for dz, _dr in outline[name]), -1e-9)
                 self.assertGreaterEqual(min(dr for _dz, dr in outline[name]), -1e-9)
+
+    def test_a_boring_bar_has_the_diameter_in_front_of_its_code(self):
+        # ISO 6261: the 12 is the bar, the 06 behind the hand the insert's
+        # size. Read as a shank, it drew the bar 4.8 mm thick.
+        record = {"name": "CCMT060204-FP6 WPP20S", "type": "boring", "insert_radius_mm": 0.4,
+                  "holder": "A12M-SCLCR06", "nose_direction": 3}
+        tool = turning_tool(record)
+        self.assertEqual((tool.bar_mm, tool.corner_deg, tool.approach_deg, tool.edge_mm), (12.0, 80.0, 95.0, 6.0))
+        holder = turning_outline(tool)["holder"]
+        shaft = [r for z, r in holder if z == max(z for z, _r in holder)]
+        self.assertAlmostEqual(max(shaft) - min(shaft), 12.0, places=9)
+        # Nothing reaches further back than the 16 mm bore it is made for.
+        self.assertGreater(min(r for _z, r in holder), -16.0)
+        for code, bar in (("Walter S16R-SCLCR09", 16.0), ("E25T SDUCR11", 25.0),
+                          ("PCLNR2525", None), ("SDJCR2020", None)):
+            self.assertEqual(bar_diameter(code), bar, code)
+        self.assertIsNone(turning_tool(BORING).bar_mm)
 
     def test_the_boring_tool_lies_below_its_tip_and_its_bar_runs_along_z(self):
         outline = turning_outline(turning_tool(BORING))

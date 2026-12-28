@@ -9,6 +9,9 @@
 #   holder  ISO 5608, e.g. PCLNR2525: clamping (P lever), insert shape (C),
 #           holder style, which fixes the approach angle (L = 95 degrees),
 #           clearance (N), hand (R), shank height and width (25 x 25).
+#           A boring bar carries its size in front instead, ISO 6261:
+#           A12M-SCLCR06 is a steel bar of 12 mm, 150 long (M), for an
+#           insert of size 06.
 #   insert  ISO 1832, the start of the tool's name, e.g. CNMG12...: shape
 #           (C, an 80 degree rhombus), clearance, tolerance, type, then the
 #           cutting edge length in mm (12).
@@ -53,6 +56,7 @@ DEFAULT_THREAD_EDGE_MM = 16.0
 THREAD_TURNING_TYPES = ('thread_ext', 'thread_int', 'thread_turn', 'thread')
 
 _HOLDER = re.compile(r'(?:^|[-\s])([CMPSD])([A-Z])([A-Z])([A-Z])([RLN])(\d{2})?(\d{2})?')
+_BAR = re.compile(r'(?:^|\s)[A-Z](\d{2})[A-Z][-\s]?(?=[CMPSD][A-Z]{3}[RLN])')
 _INSERT = re.compile(r'\b([A-Z])[A-Z]{3}(\d{2})')
 _THREAD_INSERT = re.compile(r'(?:^|[^A-Z0-9])(?:LT|TS)?(11|16|22|27)(E|I)(R|L)', re.IGNORECASE)
 _THREAD_SHANK = re.compile(r'(?:SER|SEL|SIR|SIL|SNR|SNL|LSAS[RL]|LSS[RL]|LSAI[RL]|T\d{4}-)0*(\d{2})',
@@ -68,6 +72,12 @@ def holder_code(text):
         return None
     clamp, shape, style, clearance, hand, height, _width = match.groups()
     return clamp, shape, style, clearance, hand, (float(height) if height else None)
+
+
+def bar_diameter(text):
+    """The diameter in mm of a boring bar from its ISO 6261 code, or None."""
+    match = _BAR.search(str(text or '').upper())
+    return float(match.group(1)) if match else None
 
 
 def insert_code(text):
@@ -89,6 +99,7 @@ class TurningTool:
     out: int               # +1: the insert lies away from the centre line (OD)
     back: int              # +1: it lies towards +Z, the tool cuts towards the chuck
     triangle: bool = False
+    bar_mm: float | None = None     # diameter of a boring bar, None for a square shank
 
     @property
     def trailing_deg(self) -> float:
@@ -106,6 +117,9 @@ def turning_tool(tool):
     if holder is None:
         return None
     _clamp, shape, style, _clearance, _hand, shank = holder
+    bar = bar_diameter(tool.get('holder'))
+    if bar is not None:
+        shank = None        # what follows the hand is the insert's size there
     corner = CORNER_DEG.get(shape)
     approach = APPROACH_DEG.get(style)
     if corner is None or approach is None or approach + corner > 180.0:
@@ -121,7 +135,7 @@ def turning_tool(tool):
     return TurningTool(corner_deg=corner, approach_deg=approach, edge_mm=edge,
                        nose_mm=min(nose, edge / 4.0), shank_mm=shank or DEFAULT_SHANK_MM,
                        out=1 if out > 0 else -1, back=1 if back > 0 else -1,
-                       triangle=shape in TRIANGLES)
+                       triangle=shape in TRIANGLES, bar_mm=bar)
 
 
 def _unit(degrees):
@@ -187,7 +201,9 @@ def turning_outline(tool: TurningTool, arc_points=12) -> dict:
                   (neck[0] + shank, neck[1] + reach), (neck[0], neck[1] + reach), neck]
     else:
         # A boring bar runs out of the bore along the axis, not across it.
-        bar = 0.8 * shank
+        # Its own size where the code gives it, so the picture shows whether
+        # it fits the hole.
+        bar = tool.bar_mm or 0.8 * shank
         holder = [head_lead, head_trail, heel, (heel[0] + reach, heel[1]),
                   (heel[0] + reach, heel[1] + bar), (head_lead[0], heel[1] + bar)]
 

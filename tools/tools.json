@@ -38,6 +38,32 @@
       }
     },
     {
+      "t": 8,
+      "offset": 1,
+      "name": "Walter DC170-05-20.000A1-WJ30EJ Drill 20",
+      "type": "drill",
+      "limits": {
+        "vc_max": 100.0,
+        "ap_max": 10.0,
+        "f_max": 0.3
+      },
+      "d_mm": 20.0
+    },
+    {
+      "t": 9,
+      "offset": 1,
+      "name": "CCMT060204-FP6 WPP20S Walter Internal",
+      "type": "boring",
+      "limits": {
+        "vc_max": 200.0,
+        "ap_max": 1.0,
+        "f_max": 0.15
+      },
+      "insert_radius_mm": 0.4,
+      "holder": "A12M-SCLCR06",
+      "nose_direction": 3
+    },
+    {
       "t": 11,
       "offset": 1,
       "name": "DCMT11T308",
