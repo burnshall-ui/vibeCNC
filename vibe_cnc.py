@@ -2,6 +2,7 @@
 import os
 import sys
 from datetime import datetime
+from functools import partial
 
 from PyQt6.QtCore import Qt, QSize, QTimer, QSettings, QThreadPool
 from PyQt6.QtGui import QAction, QKeySequence, QCloseEvent, QShortcut
@@ -37,11 +38,14 @@ from vibe_cnc.dro_panel import DroPanel
 from vibe_cnc.timeline import Timeline
 from vibe_cnc.playback import PlaybackController, PlaybackFrame
 from vibe_cnc.program_file import NEW_ENCODING, FileFormat, read_program, write_program
+from vibe_cnc.recovery import Recovery, default_folder
 from vibe_cnc.dialogs import FindReplaceDialog, MacroEditorDialog, ToolEditorDialog, SettingsDialog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 CHECK_DELAY_MS = 600        # pause in the typing before the program is linted
+RECOVERY_DELAY_MS = 3000    # how much typing a crash may cost
+PROGRAM_FILES = "G-Code (*.nc *.txt *.tap *.gcode)"
 
 
 class Main(QMainWindow):
@@ -59,6 +63,11 @@ class Main(QMainWindow):
         self.current_file = None
         self.file_format = FileFormat()
         self._saved_text = ""       # what is on disk, capitalised as the editor does it
+        self.recovery = None        # the copy of unsaved work; see use_recovery()
+        self.recovery_timer = QTimer(self)
+        self.recovery_timer.setSingleShot(True)
+        self.recovery_timer.setInterval(RECOVERY_DELAY_MS)
+        self.recovery_timer.timeout.connect(self._write_recovery)
         self._ai_busy = False
 
         # --- Simulation State ---
@@ -224,14 +233,22 @@ class Main(QMainWindow):
         self.lblRunState = QLabel(); self.lblRunState.setObjectName("RunState")
         self.lblRunState.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # "OPEN ▾": the menu lists recent files. Qt also draws an arrow of its
-        # own for a button with a menu, which made it a double one; the style
-        # sheet hides that one so the label says it once.
-        self.btnOpen = QPushButton("OPEN ▾"); self.btnOpen.setObjectName("Softkey")
+        # "FILE ▾": new, open, save as and the recent files. Qt also draws an
+        # arrow of its own for a button with a menu, which made it a double
+        # one; the style sheet hides that one so the label says it once.
+        self.btnFile = QPushButton("FILE ▾"); self.btnFile.setObjectName("Softkey")
         self.btnSave = QPushButton("SAVE"); self.btnSave.setObjectName("Softkey")
-        self.recent_files_menu = QMenu(self)
-        self.btnOpen.setMenu(self.recent_files_menu)
-        self._update_recent_files_menu()
+        self.actNew = QAction("New Program", self, shortcut=QKeySequence.StandardKey.New,
+                              triggered=self.action_new)
+        self.actOpen = QAction("Open File...", self, shortcut=QKeySequence.StandardKey.Open,
+                               triggered=self.action_open)
+        # Ctrl+Shift+S is taken: it copies the program to the simulation share.
+        self.actSaveAs = QAction("Save As...", self, shortcut=QKeySequence("Ctrl+Alt+S"),
+                                 triggered=self.action_save_as)
+        self.addActions([self.actNew, self.actOpen, self.actSaveAs])
+        self.file_menu = QMenu(self)
+        self.btnFile.setMenu(self.file_menu)
+        self._update_file_menu()
         # What it does is send the program to CAMotics, the 3D simulation --
         # not to the simulation panel in this window, which "SIM" suggested.
         self.btnSim = QPushButton("CAMOTICS 3D"); self.btnSim.setObjectName("Softkey")
@@ -242,7 +259,7 @@ class Main(QMainWindow):
         # The run state stands with the three keys that change it.
         machine_row = [self.btnCycleStart, self.btnFeedHold, self.lblRunState,
                        self.btnReset, self.btnOptStop, self.btnSingleBlock]
-        program_row = [self.btnOpen, self.btnSave, self.btnSim,
+        program_row = [self.btnFile, self.btnSave, self.btnSim,
                        self.btnAna, self.btnGen, self.btnSettings]
         self._panel_buttons = [w for w in machine_row + program_row
                                if isinstance(w, QPushButton)]
@@ -270,8 +287,9 @@ class Main(QMainWindow):
             self.btnOptStop: "Pause playback at optional program stops",
             self.btnSingleBlock: "On: the program runs one block at a time",
             self.lblRunState: "STOP = not running, RUN = running, HOLD = paused",
-            self.btnOpen: "Open a program (Ctrl+O), or pick one of the recent ones",
-            self.btnSave: "Save the program (Ctrl+S)",
+            self.btnFile: "New program (Ctrl+N), open (Ctrl+O), save under another name (Ctrl+Alt+S), "
+                          "or pick one of the recent ones",
+            self.btnSave: "Save the program (Ctrl+S). To keep the old one: FILE, Save As...",
             self.btnSim: "Lint and preview in CAMotics (F5). If launch fails, ask before copying "
                          "the original text to the configured VM share.",
             self.btnAna: "Check the program against the policies and ask the AI to review it (Enter in the assist box; Ctrl+L: lint only)",
@@ -299,7 +317,6 @@ class Main(QMainWindow):
         self._apply_scaling()
 
         # --- Signals ---
-        self.btnOpen.clicked.connect(self.action_open)
         self.btnSave.clicked.connect(self.action_save)
         self.btnAna.clicked.connect(self.action_analyze)
         self.btnGen.clicked.connect(self.action_generate)
@@ -349,7 +366,6 @@ class Main(QMainWindow):
         self.addAction(QAction(self, shortcut=QKeySequence.StandardKey.ZoomIn, triggered=self.zoom_in))
         self.addAction(QAction(self, shortcut=QKeySequence.StandardKey.ZoomOut, triggered=self.zoom_out))
         self.addAction(QAction(self, shortcut=QKeySequence.StandardKey.Save, triggered=self.action_save))
-        self.addAction(QAction(self, shortcut=QKeySequence.StandardKey.Open, triggered=self.action_open))
 
         # Find/Replace Dialog (created on demand)
         self.find_replace_dialog = None
@@ -500,6 +516,8 @@ class Main(QMainWindow):
         self.editor_analysis.source = code
         self.plotter.update_plot()
         self._check_soon()
+        if self.recovery is not None and not self.recovery_timer.isActive():
+            self.recovery_timer.start()
 
     def _check_soon(self):
         """What the list says is of the program before this change."""
@@ -803,20 +821,18 @@ class Main(QMainWindow):
         self.settings.setValue("recent_files", recent)
 
         # Update UI
-        self._update_recent_files_menu()
+        self._update_file_menu()
 
-    def _update_recent_files_menu(self):
-        """Update the Recent Files dropdown menu"""
-        self.recent_files_menu.clear()
-
-        open_action = self.recent_files_menu.addAction("Open File...")
-        open_action.triggered.connect(self._open_file_dialog)
+    def _update_file_menu(self):
+        """New, open and save as, then the recent files"""
+        self.file_menu.clear()
+        self.file_menu.addActions([self.actNew, self.actOpen, self.actSaveAs])
 
         recent = self._get_recent_files()
 
         if recent:
-            self.recent_files_menu.addSeparator()
-            self.recent_files_menu.addSection("Recently Opened:")
+            self.file_menu.addSeparator()
+            self.file_menu.addSection("Recently Opened:")
 
             for filepath in recent:
                 # Check if file still exists
@@ -824,7 +840,7 @@ class Main(QMainWindow):
                     continue
 
                 filename = os.path.basename(filepath)
-                action = self.recent_files_menu.addAction(filename)
+                action = self.file_menu.addAction(filename)
                 # Lambda with default argument to capture filepath
                 action.triggered.connect(lambda checked=False, p=filepath: self._open_recent_file(p))
 
@@ -851,14 +867,6 @@ class Main(QMainWindow):
             return self.action_save()
         return reply == QMessageBox.StandardButton.Discard
 
-    def _open_file_dialog(self):
-        """Open normal file dialog"""
-        if not self._may_replace_program():
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Open Program", "", "G-Code (*.nc *.txt *.tap *.gcode);;All Files (*)")
-        if path:
-            self._load_file(path)
-
     def _open_recent_file(self, filepath):
         """Open a file from the Recent Files list"""
         if not os.path.exists(filepath):
@@ -868,7 +876,7 @@ class Main(QMainWindow):
             if filepath in recent:
                 recent.remove(filepath)
                 self.settings.setValue("recent_files", recent)
-                self._update_recent_files_menu()
+                self._update_file_menu()
             return
 
         if self._may_replace_program():
@@ -884,31 +892,62 @@ class Main(QMainWindow):
             self.status.showMessage("❌ Open failed", 5000)
             return
 
-        self.editor.setPlainText(content)
-        self._saved_text = self._as_saved(self.editor.toPlainText())
-        self.current_file = path
-        self.file_format = file_format
-        title = f"PROGRAM (EDIT) — {os.path.basename(path)} — Vibe CNC"
-        self.title_center.header.setText(title)
-        self.editor.clear_error_lines()
+        self._show_program(content, path, file_format, on_disk=content)
+        self._forget_recovery()
         self.status.showMessage(f"Loaded: {os.path.basename(path)}", 3000)
 
         # Add to Recent Files
         self._add_to_recent_files(path)
 
+    def _show_program(self, text, path, file_format, *, on_disk):
+        """Put another program into the editor. on_disk: what its file holds."""
+        self.editor.setPlainText(text)
+        self._saved_text = self._as_saved(on_disk)
+        self.current_file = path
+        self.file_format = file_format
+        self._show_title()
+        self.editor.clear_error_lines()
+
+    def _show_title(self):
+        name = f"{os.path.basename(self.current_file)} — " if self.current_file else ""
+        self.title_center.header.setText(f"PROGRAM (EDIT) — {name}Vibe CNC")
+
     # --- File Ops ---
+    def action_new(self):
+        """An empty editor. Its first save asks for a name."""
+        if not self._may_replace_program():
+            return
+        self._show_program("", None, FileFormat(), on_disk="")
+        self._forget_recovery()
+        self.editor.setFocus()
+        self.status.showMessage("New program", 3000)
+
     def action_open(self):
-        """Called by shortcut - open dialog"""
-        self._open_file_dialog()
+        if not self._may_replace_program():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Open Program", "", f"{PROGRAM_FILES};;All Files (*)")
+        if path:
+            self._load_file(path)
 
     def action_save(self) -> bool:
         """Save the program the way its file had it. False when nothing was written."""
-        target_path = self.current_file
-        if not target_path:
-            target_path, _ = QFileDialog.getSaveFileName(self, "Save Program", "YOUR_PART.nc", "G-Code (*.nc *.txt *.tap *.gcode)")
-            if not target_path:
-                return False
+        path = self.current_file or self._ask_save_path("Save Program")
+        return bool(path) and self._save_to(path)
 
+    def action_save_as(self) -> bool:
+        """Save under another name and go on with that file; the old one stays as it is."""
+        path = self._ask_save_path("Save Program As")
+        return bool(path) and self._save_to(path)
+
+    def _ask_save_path(self, title: str) -> str:
+        """Suggests the file itself; for a new program, the folder used last."""
+        suggested = self.current_file
+        if not suggested:
+            recent = self._get_recent_files()
+            suggested = os.path.join(os.path.dirname(recent[0]) if recent else "", "YOUR_PART.nc")
+        return QFileDialog.getSaveFileName(self, title, suggested, PROGRAM_FILES)[0]
+
+    def _save_to(self, target_path: str) -> bool:
         text = self.editor.toPlainText()
         try:
             written = write_program(target_path, text, self.file_format)
@@ -922,8 +961,8 @@ class Main(QMainWindow):
         self.file_format = written
         self._saved_text = self._as_saved(text)
         self.current_file = target_path
-        title = f"PROGRAM (EDIT) — {os.path.basename(target_path)} — Vibe CNC"
-        self.title_center.header.setText(title)
+        self._show_title()
+        self._forget_recovery()
         note = (f" as {NEW_ENCODING.upper()}, its old encoding lacks a character"
                 if converted else "")
         self.status.showMessage(f"Saved: {os.path.basename(target_path)}{note}", 3000)
@@ -931,6 +970,90 @@ class Main(QMainWindow):
         # Add to Recent Files
         self._add_to_recent_files(target_path)
         return True
+
+    # --- Unsaved work, kept for the start after a crash ---
+    def use_recovery(self, folder: str):
+        """Keep a copy of unsaved work in the folder, and offer what an earlier
+        run left there. main() asks for it: a window alone, as in the tests,
+        touches no folder of the operator's."""
+        try:
+            self.recovery = Recovery(folder)
+            leftovers = self.recovery.leftovers()
+        except OSError as error:
+            self.recovery = None
+            self.status.showMessage(f"⚠️ No copy of unsaved work is kept: {error}", 0)
+            return
+        for index, leftover in enumerate(leftovers):
+            if self._settle_leftover(leftover):
+                for later in leftovers[index + 1:]:
+                    later.keep()    # one editor: the next start offers them
+                return
+
+    def _settle_leftover(self, leftover) -> bool:
+        """Restore, delete or keep it, as the operator says. True: restored."""
+        work = leftover.work
+        on_disk, newer = "", False
+        if work.path:
+            try:
+                on_disk, _ = read_program(work.path)
+                newer = os.path.getmtime(work.path) > work.saved_at
+            except OSError:
+                pass            # gone or out of reach; the copy still has it all
+        if self._as_saved(work.text) == self._as_saved(on_disk):
+            leftover.discard()  # it was saved after all
+            return False
+        answer = self._ask_about(work, newer)
+        if answer == "delete":
+            leftover.discard()
+        elif answer == "restore":
+            self._show_program(work.text, work.path, work.file_format, on_disk=on_disk)
+            if self._write_recovery():
+                leftover.discard()
+            else:
+                leftover.keep()
+            self.status.showMessage("Unsaved changes restored. They are not in the file until you save.",
+                                    15000)
+            return True
+        else:
+            leftover.keep()
+        return False
+
+    def _ask_about(self, work, newer: bool) -> str:
+        name = os.path.basename(work.path) if work.path else "a program that was never saved"
+        when = datetime.fromtimestamp(work.saved_at).strftime("%Y-%m-%d %H:%M")
+        box = QMessageBox(QMessageBox.Icon.Question, "Unsaved changes",
+                          f"Vibe CNC was not closed properly. There are unsaved changes to {name} "
+                          f"from {when}.", parent=self)
+        if newer:
+            box.setInformativeText("Careful: the file itself was changed after that. Restored and "
+                                   "saved, the older changes would replace it.")
+        restore = box.addButton("Restore", QMessageBox.ButtonRole.AcceptRole)
+        delete = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
+        later = box.addButton("Ask Again Next Time", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(later if newer else restore)
+        box.setEscapeButton(later)
+        box.exec()
+        return {restore: "restore", delete: "delete"}.get(box.clickedButton(), "later")
+
+    def _write_recovery(self) -> bool:
+        """Bring the copy up to date. False: it could not be written."""
+        if self.recovery is None:
+            return False
+        text = self.editor.toPlainText()
+        try:
+            if text.strip() and self.has_unsaved_changes():
+                self.recovery.write(text, self.current_file, self.file_format)
+            else:
+                self.recovery.clear()
+        except OSError as error:
+            self.status.showMessage(f"⚠️ Unsaved work could not be copied: {error}", 0)
+            return False
+        return True
+
+    def _forget_recovery(self):
+        """The program in the editor is the one on disk."""
+        self.recovery_timer.stop()
+        self._write_recovery()
 
     # --- Lint ---
     def _lint(self, code, parsed):
@@ -1140,6 +1263,10 @@ class Main(QMainWindow):
             return
         self._save_state()
         self.live_check.stop()
+        self.recovery_timer.stop()
+        if self.recovery is not None:
+            self.recovery.close()
+            self.recovery = None
         # Stop the repeating timers before the widgets they fire into are torn
         # down. A timer that fires into a half-destroyed widget tree is the
         # cheap half of the shutdown problem; see main() for the other half.
@@ -1205,6 +1332,8 @@ def main() -> int:
         QMessageBox.critical(None, "Control configuration error", str(error))
         return 1
     win.show()
+    # Once the window is drawn: it may ask a question.
+    QTimer.singleShot(0, partial(win.use_recovery, default_folder()))
     rc = app.exec()
 
     # Tear Qt down here rather than leaving it to the interpreter.

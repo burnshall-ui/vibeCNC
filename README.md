@@ -16,12 +16,13 @@ system A), with a rule-based checker and optional AI review and generation.
 > and keep a hand on feed hold. The authors accept no liability for crashes,
 > scrapped parts or injury.
 
-![Vibe CNC: a turning program in the editor beside the simulation, which shows the insert cutting a roughing pass of G71 on a half section of the shaft, the position display above it and the timeline below](docs/images/vibe-cnc.png)
+![Vibe CNC: a turning program in the editor beside the simulation, which shows the insert cutting a roughing pass of G71 on a half section of the shaft, the position display above it and the timeline below; under the editor the program check says that there are no findings](docs/images/vibe-cnc.png)
 
 ## Features
 
 - **Editor** with syntax highlighting, find and replace, autocomplete and
-  editable tool and macro libraries.
+  editable tool and macro libraries. After a crash the next start offers
+  the changes that were not saved.
 - **2D simulation** with a scaled toolpath, tool outlines and block-by-block
   playback. Upcoming moves appear faint and the active move is yellow.
   Each completed cut updates the hatched section above the centre line
@@ -115,7 +116,8 @@ On macOS, use Command for the Ctrl shortcuts shown below.
 | Key or gesture | Action |
 |---|---|
 | Space · F · Esc | Cycle start · feed hold · reset |
-| Ctrl+O · Ctrl+S | Open · save locally |
+| Ctrl+N · Ctrl+O | New program · open |
+| Ctrl+S · Ctrl+Alt+S | Save locally · save under another name and continue with that file |
 | Ctrl+L | Lint now and write the findings with their fixes to the assist panel |
 | Ctrl+J | Fold or open the tools, macros and assist panel |
 | Wheel · drag in the plot | Zoom at the pointer · pan |
@@ -126,6 +128,14 @@ On macOS, use Command for the Ctrl shortcuts shown below.
 | Ctrl++ · Ctrl+- | Larger · smaller text |
 | F5 or CAMOTICS 3D | Lint and request a [CAMotics preview](#camotics-preview) |
 | Ctrl+Shift+S | Lint and write the editor contents to the simulation share (`paths.sim_share`), even with findings. Use Ctrl+S separately to save the local file |
+
+### Unsaved changes
+
+Only you write to the program file. Every few seconds the app puts unsaved
+changes into a separate copy in `VibeCNC/recovery` in your user data folder
+(macOS: `~/Library/Application Support`, Windows: `%LOCALAPPDATA%`, Linux:
+`~/.local/share`). Saving, discarding or closing removes the copy. If one is
+left after a crash or a power cut, the next start asks whether to restore it.
 
 ### CAMotics preview
 

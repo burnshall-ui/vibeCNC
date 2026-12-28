@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtCore import QSettings, Qt, QTimer
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
@@ -340,7 +340,7 @@ class OperatorPanelTests(PanelCase):
         win = self.window()
         machine = [win.btnCycleStart, win.btnFeedHold, win.lblRunState,
                    win.btnReset, win.btnOptStop, win.btnSingleBlock]
-        program = [win.btnOpen, win.btnSave, win.btnSim,
+        program = [win.btnFile, win.btnSave, win.btnSim,
                    win.btnAna, win.btnGen, win.btnSettings]
 
         for above, below in zip(machine, program):
@@ -365,7 +365,7 @@ class OperatorPanelTests(PanelCase):
     def test_the_machine_row_sits_above_the_program_row(self):
         win = self.window()
 
-        self.assertLess(win.btnCycleStart.geometry().y(), win.btnOpen.geometry().y())
+        self.assertLess(win.btnCycleStart.geometry().y(), win.btnFile.geometry().y())
 
     def test_every_key_is_the_same_height(self):
         win = self.window()
@@ -415,7 +415,7 @@ class OperatorPanelTests(PanelCase):
     def test_the_open_menu_has_no_emoji_either(self):
         win = self.window()
 
-        for action in win.recent_files_menu.actions():
+        for action in win.file_menu.actions():
             for char in action.text():
                 self.assertLess(ord(char), 0x2600, action.text())
 
@@ -1147,6 +1147,85 @@ class UnsavedChangesTests(PanelCase):
         told.assert_called_once()
         self.assertTrue(self.win.isVisible())
 
+    def menu(self, text):
+        (action,) = [a for a in self.win.file_menu.actions() if a.text().startswith(text)]
+        return action
+
+    def save_under(self, path, action):
+        with mock.patch.object(self.module.QFileDialog, "getSaveFileName",
+                               return_value=(path, "")) as dialog:
+            result = action()
+        self.suggested = dialog.call_args.args[2]
+        return result
+
+    def test_save_as_goes_on_with_the_new_file_and_leaves_the_old_one(self):
+        before = self.content(self.first)
+        self.win._load_file(self.first)
+        self.win.editor.setPlainText("(für Müller)\nG00 X12.\n")
+        variant = os.path.join(self.folder.name, "variant.nc")
+
+        self.save_under(variant, self.menu("Save As").trigger)
+
+        self.assertEqual(self.suggested, self.first)
+        self.assertEqual(self.content(self.first), before)
+        self.assertEqual(self.content(variant), "(für Müller)\r\nG00 X12.\r\n".encode("cp1252"))
+        self.assertEqual(self.win.current_file, variant)
+        self.assertIn("variant.nc", self.win.title_center.header.text())
+        self.assertFalse(self.win.has_unsaved_changes())
+        self.win.editor.setPlainText("G00 X13.\n")
+        self.assertTrue(self.win.action_save())
+        self.assertEqual(self.content(self.first), before)
+        self.assertEqual(self.content(variant), b"G00 X13.\r\n")
+
+    def test_a_cancelled_or_failed_save_as_stays_with_the_old_file(self):
+        self.win._load_file(self.first)
+        self.win.editor.setPlainText("G00 X12.\n")
+        self.assertFalse(self.save_under("", self.win.action_save_as))
+        with mock.patch.object(self.module.QMessageBox, "warning") as told:
+            missing = os.path.join(self.folder.name, "missing", "x.nc")
+            self.assertFalse(self.save_under(missing, self.win.action_save_as))
+        told.assert_called_once()
+        self.assertEqual(self.win.current_file, self.first)
+        self.assertTrue(self.win.has_unsaved_changes())
+        self.assertIn("first.nc", self.win.title_center.header.text())
+
+    def test_a_new_program_is_empty_and_never_saved_over_the_old_one(self):
+        before = self.content(self.first)
+        self.win._load_file(self.first)
+        QTest.qWait(20)
+
+        self.assertEqual(self.asked(self.menu("New").trigger), 0)
+
+        self.assertEqual(self.win.editor.toPlainText(), "")
+        self.assertNotIn("first.nc", self.win.title_center.header.text())
+        self.assertFalse(self.win.has_unsaved_changes())
+        self.win.editor.setPlainText("G00 X1.\n")
+        path = os.path.join(self.folder.name, "new.nc")
+        self.assertTrue(self.save_under(path, self.win.action_save))
+        # Next to the program used last, not in the folder the app runs in.
+        self.assertEqual(os.path.dirname(self.suggested), self.folder.name)
+        self.assertEqual(self.content(path).splitlines(), [b"G00 X1."])
+        self.assertEqual(self.win.file_format, self.module.FileFormat())
+        self.assertEqual(self.content(self.first), before)
+
+    def test_a_new_program_asks_before_unsaved_work_is_lost(self):
+        Button = self.module.QMessageBox.StandardButton
+        self.win._load_file(self.first)
+        self.win.editor.setPlainText("G00 X11.")
+        self.assertEqual(self.asked(self.win.action_new, Button.Cancel), 1)
+        self.assertEqual(self.win.editor.toPlainText(), "G00 X11.")
+        self.assertEqual(self.win.current_file, self.first)
+        self.assertEqual(self.asked(self.win.action_new, Button.Discard), 1)
+        self.assertEqual(self.win.editor.toPlainText(), "")
+
+    def test_every_shortcut_belongs_to_one_action(self):
+        # Two actions with one key: Qt calls the key ambiguous and runs neither.
+        actions = {a for a in self.win.actions() + self.win.file_menu.actions()}
+        keys = [key.toString() for a in actions for key in a.shortcuts()]
+        self.assertEqual(len(keys), len(set(keys)), sorted(keys))
+        for sequence in ("Ctrl+N", "Ctrl+O", "Ctrl+Alt+S", "Ctrl+S", "Ctrl+Shift+S"):
+            self.assertIn(sequence, keys)
+
 
 class LiveCheckTests(PanelCase):
     """The list under the editor follows the program without being asked."""
@@ -1268,6 +1347,194 @@ class LiveCheckTests(PanelCase):
     def test_the_program_gets_most_of_the_height(self):
         editor, below = self.win.editor_split.sizes()
         self.assertGreater(editor, 2 * below)
+
+
+class RecoveryTests(PanelCase):
+    """Work that was not saved when the app went down is offered at the next start."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.copies = os.path.join(self.folder.name, "recovery")
+        self.path = os.path.join(self.folder.name, "part.nc")
+        with open(self.path, "wb") as f:
+            f.write("(für)\r\nG00 X10.\r\n".encode("cp1252"))
+
+    def start_app(self, answer=None):
+        """A window as main() makes it; answer: what the operator says when asked."""
+        win = self.module.Main()
+        self.addCleanup(win.deleteLater)
+        self.addCleanup(lambda: win.recovery and win.recovery.close())
+        with mock.patch.object(win, "_ask_about", return_value=answer) as asked:
+            win.use_recovery(self.copies)
+        self.asked = asked
+        return win
+
+    def work(self, win, text):
+        win._load_file(self.path)
+        win.editor.setPlainText(text)
+        self.assertTrue(win.recovery_timer.isActive())
+        win.recovery_timer.stop()
+        win._write_recovery()
+
+    def crash(self, win):
+        """The process is gone: its lock is free, its copy still there."""
+        win.recovery._lock.unlock()
+        win.recovery = None
+
+    def stored(self):
+        with open(self.path, "rb") as f:
+            return f.read()
+
+    def kept(self):
+        return [name for name in os.listdir(self.copies) if name.endswith(".json")]
+
+    def crashed(self, text="(für)\nG00 X11.\n"):
+        win = self.start_app()
+        self.work(win, text)
+        self.crash(win)
+
+    def test_the_typing_starts_the_copy_and_does_not_keep_putting_it_off(self):
+        win = self.start_app()
+        with mock.patch.object(win.recovery_timer, "start", wraps=win.recovery_timer.start) as start:
+            win.editor.setPlainText("G00 X1.")
+            win.editor.setPlainText("G00 X12.")
+        start.assert_called_once()
+        self.assertLessEqual(win.recovery_timer.interval(), 5000)
+        win.recovery_timer.setInterval(10)
+        win.recovery_timer.start()
+        QTest.qWait(60)
+        self.assertEqual(len(self.kept()), 1)
+
+    def test_restored_work_is_the_program_with_its_file_and_not_yet_saved(self):
+        self.crashed()
+        before = self.stored()
+        win = self.start_app("restore")
+        self.assertEqual(self.asked.call_count, 1)
+        self.assertEqual(win.editor.toPlainText(), "(für)\nG00 X11.\n")
+        self.assertEqual(win.current_file, self.path)
+        self.assertIn("part.nc", win.title_center.header.text())
+        self.assertTrue(win.has_unsaved_changes())
+        self.assertEqual(self.stored(), before)
+        self.assertEqual(len(self.kept()), 1, "restored, still not saved: one copy")
+        # It goes down again before anything is typed.
+        self.crash(win)
+        win = self.start_app("restore")
+        self.assertTrue(win.action_save())
+        self.assertEqual(self.stored(), "(für)\r\nG00 X11.\r\n".encode("cp1252"))
+        self.assertEqual(self.kept(), [])
+        self.start_app("restore")
+        self.asked.assert_not_called()
+
+    def test_deleted_is_gone_and_later_asks_again(self):
+        self.crashed()
+        win = self.start_app("later")
+        self.assertEqual(self.asked.call_count, 1)
+        self.assertEqual(win.editor.toPlainText(), "")
+        win.close()
+        win = self.start_app("delete")
+        self.assertEqual(self.asked.call_count, 1)
+        win.close()
+        self.assertEqual(self.kept(), [])
+
+    def test_saved_or_given_up_work_leaves_no_copy(self):
+        Button = self.module.QMessageBox.StandardButton
+        win = self.start_app()
+        self.work(win, "G00 X11.")
+        self.assertEqual(len(self.kept()), 1)
+        win.action_save()
+        self.assertEqual(self.kept(), [])
+        for give_up in (win.action_new, lambda: win._open_recent_file(self.path), win.close):
+            self.work(win, "G00 X12.")
+            self.assertEqual(len(self.kept()), 1)
+            with mock.patch.object(self.module.QMessageBox, "question", return_value=Button.Discard):
+                give_up()
+            self.assertEqual(self.kept(), [])
+        self.assertEqual(os.listdir(self.copies), [], "no lock is left either")
+
+    def test_a_copy_of_what_was_saved_after_all_is_not_offered(self):
+        self.crashed("(für)\nG00 X11.\n")
+        with open(self.path, "wb") as f:
+            f.write("(für)\r\nG00 X11.\r\n".encode("cp1252"))
+        self.start_app("restore")
+        self.asked.assert_not_called()
+        self.assertEqual(self.kept(), [])
+
+    def test_a_file_changed_since_is_pointed_out(self):
+        self.crashed()
+        self.start_app("later")
+        self.assertFalse(self.asked.call_args.args[1])
+        os.utime(self.path, (4e9, 4e9))
+        self.start_app("later")
+        self.assertTrue(self.asked.call_args.args[1])
+
+    def test_a_program_never_saved_and_one_whose_file_is_gone_come_back_too(self):
+        win = self.start_app()
+        win.editor.setPlainText("G00 X7.")
+        win._write_recovery()
+        self.crash(win)
+        win = self.start_app("restore")
+        self.assertEqual(win.editor.toPlainText(), "G00 X7.")
+        self.assertIsNone(win.current_file)
+        win.recovery.close()
+        self.crashed()
+        os.remove(self.path)
+        win = self.start_app("restore")
+        self.assertEqual(win.editor.toPlainText(), "(für)\nG00 X11.\n")
+
+    def test_one_of_several_is_restored_and_the_others_wait(self):
+        self.crashed("G00 X1.")
+        self.crashed("G00 X2.")
+        win = self.start_app("restore")
+        self.assertEqual(self.asked.call_count, 1)
+        self.assertEqual(win.editor.toPlainText(), "G00 X2.")
+        self.assertEqual(len(self.kept()), 2)
+        other = self.start_app("restore")
+        self.assertEqual(other.editor.toPlainText(), "G00 X1.", "not the work of the open window")
+
+    def test_a_folder_that_cannot_be_used_is_said_and_does_no_harm(self):
+        with open(self.copies, "w"):
+            pass
+        win = self.start_app()
+        self.assertIsNone(win.recovery)
+        self.assertIn("No copy", win.status.currentMessage())
+        win.editor.setPlainText("G00 X1.")
+        win._load_file(self.path)
+
+    def test_a_copy_that_cannot_be_written_is_said(self):
+        win = self.start_app()
+        win.editor.setPlainText("G00 X1.")
+        with mock.patch.object(win.recovery, "write", side_effect=OSError("disk full")):
+            self.assertFalse(win._write_recovery())
+        self.assertIn("disk full", win.status.currentMessage())
+
+    def test_the_question_names_the_file_and_each_button_does_what_it_says(self):
+        from vibe_cnc.recovery import SavedWork
+        win = self.module.Main()
+        self.addCleanup(win.deleteLater)
+        work = SavedWork("G00", self.path, self.module.FileFormat(), 0.0)
+        seen = []
+
+        def press(name):
+            (box,) = [w for w in self.app.topLevelWidgets()
+                      if isinstance(w, self.module.QMessageBox) and w.isVisible()]
+            seen.append((box.text(), box.informativeText(), box.defaultButton().text()))
+            if name is None:
+                QTest.keyClick(box, Qt.Key.Key_Escape)
+            else:
+                (button,) = [b for b in box.buttons() if b.text() == name]
+                button.click()
+
+        for name, newer, expected in (("Restore", False, "restore"), ("Delete", False, "delete"),
+                                      ("Ask Again Next Time", True, "later"), (None, True, "later")):
+            with self.subTest(button=name):
+                QTimer.singleShot(50, lambda name=name: press(name))
+                self.assertEqual(win._ask_about(work, newer), expected)
+                text, more, default = seen[-1]
+                self.assertIn("part.nc", text)
+                self.assertEqual("changed after that" in more, newer)
+                self.assertEqual(default, "Ask Again Next Time" if newer else "Restore")
+
 
 if __name__ == "__main__":
     unittest.main()
