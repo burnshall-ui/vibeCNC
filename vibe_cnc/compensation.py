@@ -1,7 +1,7 @@
 """Tool nose compensation in the X/Z plane. Side is +1 for left and -1 for right."""
 
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from .ir import Arc, Move
 
@@ -80,31 +80,75 @@ def offset_arc(arc: Arc, side, tnr, nose) -> Arc | None:
                comp_radius, arc.clockwise, 'comp')
 
 
-def intersect_corners(moves):
-    """Intersects corners of compensated paths (Lookahead Corner Handling)"""
-    # Consecutive straight moves of the compensated path; an arc between
-    # two of them leaves them apart, which the distance check catches.
-    straight = [i for i, move in enumerate(moves) if isinstance(move, Move)]
-    for a, b in zip(straight, straight[1:]):
-        seg1 = moves[a]
-        seg2 = moves[b]
+@dataclass(frozen=True)
+class CompStep:
+    """One compensated move and the programmed one it belongs to."""
+    path: Move | Arc
+    programmed: Move | Arc
+    index: int              # of the programmed move among all moves of the program
+    setting: tuple          # side, nose radius and nose vector it was offset with
+    start_up: bool          # the move that brings the nose onto the offset path
 
-        (x1, z1), (x2, z2) = seg1.start, seg1.end
-        (x3, z3), (x4, z4) = seg2.start, seg2.end
 
-        # Check if segments are connected (end point of seg1 near start point of seg2)
-        dist = math.hypot(x2 - x3, z2 - z3)
-        if dist > 0.1:  # Not connected, skip
+def join_steps(steps) -> list:
+    """The compensated path with its moves joined where the control joins them.
+
+    From B-64604EN-1/01, for the 0i-F; not checked on the machine:
+    - the start-up move ends square to the start of the next one (5.2.4),
+      coming from the programmed point, where the nose still was (5.4.1);
+    - on an inside corner, and outside up to a right angle, two straight
+      moves meet where their offset lines cross (5.4.3).
+    Sharper outside corners stay open: the control adds moves there, and
+    which ones depends on a parameter. So do corners with an arc that is not
+    tangent, and a move too short for the nose, where the control alarms.
+
+    Whether two moves belong together is read off the programmed ones. It was
+    guessed from the gap between the offset ends, 0.1 mm at most, and a square
+    shoulder leaves a gap of the nose radius: every one of them stayed open,
+    with the path a nose radius too long.
+    """
+    path = [step.path for step in steps]
+    for n, (first, second) in enumerate(zip(steps, steps[1:])):
+        if (second.start_up or second.index != first.index + 1
+                or first.programmed.end != second.programmed.start):
             continue
+        if first.start_up:
+            if isinstance(first.path, Move):
+                path[n] = replace(path[n], start=first.programmed.start, end=path[n + 1].start)
+        elif (isinstance(first.path, Move) and isinstance(second.path, Move)
+                and first.setting == second.setting):
+            corner = _corner(path[n], path[n + 1])
+            if corner is not None:
+                path[n] = replace(path[n], end=corner)
+                path[n + 1] = replace(path[n + 1], start=corner)
+    return path
 
-        # Calculate intersection point of the two lines
-        intersection = _line_intersection(x1, z1, x2, z2, x3, z3, x4, z4)
 
-        if intersection is not None:
-            ix, iz = intersection
-            # Update end point of seg1 and start point of seg2
-            moves[a] = replace(seg1, end=(ix, iz))
-            moves[b] = replace(seg2, start=(ix, iz))
+def _along(start, end, direction) -> float:
+    """How far start to end runs along direction, in radius space."""
+    return (end[0] - start[0]) / 2.0 * direction[0] + (end[1] - start[1]) * direction[1]
+
+
+def _direction(move) -> tuple:
+    dr, dz = (move.end[0] - move.start[0]) / 2.0, move.end[1] - move.start[1]
+    length = math.hypot(dr, dz)
+    return dr / length, dz / length
+
+
+def _corner(first: Move, second: Move):
+    """Where two offset lines meet, or None when the control does not go there."""
+    corner = _line_intersection(*first.start, *first.end, *second.start, *second.end)
+    if corner is None:
+        return None
+    before, after = _direction(first), _direction(second)
+    if _along(first.end, corner, before) > 0:
+        # Outside corner: both moves get longer. Past a right angle the
+        # crossing runs away from the part, and the control cuts it short.
+        return corner if before[0] * after[0] + before[1] * after[1] > -1e-9 else None
+    # Inside: both get shorter, and must not turn round over it.
+    if _along(first.start, corner, before) <= 0 or _along(corner, second.end, after) <= 0:
+        return None
+    return corner
 
 
 def _line_intersection(x1, z1, x2, z2, x3, z3, x4, z4):

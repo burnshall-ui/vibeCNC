@@ -239,6 +239,9 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
   results cover only the earlier moves.** Lint reports
   `SIMULATION_INCOMPLETE` even for snippets and continues source checks.
   Work coordinate labels do not translate the toolpath into machine coordinates.
+- The dashed G41/G42 path joins straight moves on inside corners and outside
+  up to a right angle. Sharper outside corners and corners with an arc that
+  is not tangent stay open.
 - G76 uses straight infeed. G74/G75 bottom relief is omitted. G73 spaces
   passes evenly.
 - The simulator skips G71/G72 calls requiring more than 1,000 roughing

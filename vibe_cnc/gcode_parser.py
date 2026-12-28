@@ -8,7 +8,7 @@ from typing import List
 from .arc_geometry import ARC_SAMPLE_STEPS, sample_arc
 from .chuck import Chuck
 from .collision import chuck_collision, hits_chuck
-from .compensation import ArcTooTight, intersect_corners, offset_arc, offset_segment
+from .compensation import ArcTooTight, CompStep, join_steps, offset_arc, offset_segment
 from .fanuc_arcs import programmed_arc
 from .fanuc_contours import ContourIndex, check_type_one_contour
 from .fanuc_blocks import Block, read_blocks, read_stock
@@ -127,7 +127,8 @@ class GCodeParser:
         # and typed at the end (ir.py): straight moves and arcs in the order
         # they happen, the compensated path beside them, the tool changes.
         self._moves = []
-        self._compensated = []
+        self._compensated = []      # CompStep, joined into the path at the end
+        self._comp_started = False  # the nose is on the offset path already
         self._tool_changes = []
         # Chuck collisions: findings about the moves, not moves, so not in the
         # IR. A straight move that collides is filed itself; for an arc it is
@@ -187,11 +188,8 @@ class GCodeParser:
         if limit is None and self.program_end is None and (not gcode or gcode.endswith('\n')):
             self.modal[len(lines) + 1] = self.state.snapshot()
 
-        # Post-processing: intersect corners (Lookahead Corner Handling)
-        intersect_corners(self._compensated)
-
         self.toolpath = Toolpath(moves=tuple(self._moves),
-                                 compensated=tuple(self._compensated),
+                                 compensated=tuple(join_steps(self._compensated)),
                                  tool_changes=tuple(self._tool_changes),
                                  stock=stock, skipped=frozenset(self._skip))
         self.source = gcode
@@ -293,6 +291,9 @@ class GCodeParser:
                 for kind, a, b in self._calls.moves(line, g, (self.x, self.z), self._warn):
                     self._record_move(kind, a, b, line_num)
 
+        if self.comp == 'G40':
+            self._comp_started = False
+
         if not NON_MOTION_CODES.isdisjoint(line.g_codes):
             return
         if self.mode in BOX_MODES:
@@ -330,6 +331,8 @@ class GCodeParser:
 
             self.x = new_x
             self.z = new_z
+            # A rapid under G41 or G42 is the start-up as well.
+            self._comp_started = self.comp != 'G40'
 
     def _record_move(self, kind, start, end, line_num):
         """Files one straight move under `kind` and checks it against the chuck.
@@ -634,7 +637,10 @@ class GCodeParser:
             self._warn(move.line, 'ARC_COMP_TOO_TIGHT', str(error))
             return
         if path is not None:
-            self._compensated.append(path)
+            setting = (self._comp_side(), self.tnr, self._nose_vector())
+            self._compensated.append(CompStep(path, move, len(self._moves) - 1, setting,
+                                              not self._comp_started))
+        self._comp_started = True
 
     def _hits_chuck(self, x1, z1, x2, z2) -> bool:
         return hits_chuck(x1, z1, x2, z2, self.chuck_z, self.chuck_diameter)

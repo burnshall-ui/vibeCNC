@@ -536,6 +536,44 @@ class GCodeParserCompensationTests(unittest.TestCase):
         self.assertAlmostEqual(end[0], start[0], delta=1e-6)
         self.assertAlmostEqual(end[1], start[1], delta=1e-6)
 
+    def comp_points(self, source, **kwargs):
+        _parser, paths = self._parse(source, **kwargs)
+        return [[tuple(round(v, 6) for v in p) for p in (start, end)]
+                for start, end, _line in paths["comp_cut"]]
+
+    def test_a_square_shoulder_is_followed_to_its_corners(self):
+        # Tip 2 and G42 along a diameter and a face: the imaginary nose runs
+        # on the programmed lines, so it turns exactly at Z-20 and X50. Left
+        # open, the path ran 0.8 mm past the shoulder and began again beside it.
+        self.assertEqual(self.comp_points(
+            "G00 X62. Z2.\nG42 G01 X30. Z0. F0.2\nZ-20.\nX50.\nZ-30.\nG40 G01 X70.", nose_direction=2),
+            [[(62.0, 2.0), (30.0, -0.8)],       # start-up, square to the next move
+             [(30.0, -0.8), (30.0, -20.0)], [(30.0, -20.0), (50.0, -20.0)],
+             [(50.0, -20.0), (50.0, -30.8)]])
+
+    def test_the_corner_of_a_taper_lies_on_both_offset_lines(self):
+        path = self.comp_points("G00 X62. Z2.\nG42 G01 X30. Z0. F0.2\nX40. Z-20.\nZ-30.")
+        (x, z), _end = path[2]
+        self.assertEqual(path[1][1], (x, z))
+        self.assertAlmostEqual(x, 41.6, delta=1e-6)             # one radius off the diameter
+        # and one radius off the taper from (15, 0) to (20, -20)
+        self.assertAlmostEqual(((x / 2 - 15) * 20 + z * 5) / math.hypot(20, 5), 0.8, delta=1e-5)
+
+    def test_corners_the_control_treats_otherwise_stay_open(self):
+        start = "G00 X62. Z2.\nG42 G01 X30. Z0. F0.2\nZ-20.\n"
+        for name, tail in (("sharper than a right angle, outside", "X20. Z-10."),
+                           ("compensation switched off and on again", "G40\nG42\nX50."),
+                           ("the other side from here on", "G41\nX50."),
+                           ("a rapid away and back between", "G00 X70.\nX30.\nG01 X50."),
+                           ("too short for the nose", "X30.4\nZ-30.")):
+            with self.subTest(name):
+                path = self.comp_points(start + tail)
+                self.assertEqual(path[1], [(31.6, 0.0), (31.6, -20.0)])
+
+    def test_after_a_rapid_under_compensation_the_next_cut_is_no_start_up(self):
+        path = self.comp_points("G42 G00 X30. Z0.\nG01 Z-20. F0.2\nX50.")
+        self.assertEqual(path, [[(31.6, 0.0), (31.6, -19.2)], [(31.6, -19.2), (50.0, -19.2)]])
+
     def test_turning_towards_the_chuck_offsets_away_from_the_axis(self):
         # G42 along a diameter is ordinary OD turning on a rear tool post: the
         # insert centre sits one nose radius outboard of the turned surface,
