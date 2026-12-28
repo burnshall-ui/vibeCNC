@@ -39,16 +39,17 @@
     },
     {
       "t": 11,
-      "name": "DCMT11T308 Internal",
+      "offset": 1,
+      "name": "DCMT11T308",
       "type": "turn_finish",
-      "insert_radius_mm": 0.8,
-      "holder": "SDJCR2020",
       "limits": {
-        "vc_max": 220,
+        "vc_max": 220.0,
         "ap_max": 0.8,
         "f_max": 0.25
       },
-      "nose_direction": 3
+      "insert_radius_mm": 0.8,
+      "holder": "SDJCR2020",
+      "nose_direction": 2
     },
     {
       "t": 12,

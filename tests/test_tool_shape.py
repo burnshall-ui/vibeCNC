@@ -7,7 +7,7 @@ from vibe_cnc.tool_shape import (ThreadingTool, TurningTool, blade_outline, dril
                                  holder_code, insert_code, thread_outline, threading_tool,
                                  turning_outline, turning_tool)
 
-# T01 and T11 as tools.json has them.
+# T01 as tools.json has it, and a boring bar.
 OD = {"t": 1, "name": "CNMG1204P-S External", "type": "turn_rough",
       "insert_radius_mm": 0.8, "holder": "PCLNR2525", "nose_direction": 2}
 BORING = {"t": 11, "name": "DCMT11T308 Internal", "type": "turn_finish",
