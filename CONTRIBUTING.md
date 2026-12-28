@@ -38,6 +38,8 @@ The app creates a local `config.yaml` on first start. Change
 [config.example.yaml](config.example.yaml) only for defaults that should
 ship. The tool and macro editors write to tracked JSON files under
 [tools/](tools/). Check your diff before committing local library changes.
+Programs in `programs/` stay local, except the demo. Put a program that a
+test needs under [tests/fixtures/](tests/fixtures/).
 
 ## Quick check without an AI backend
 
@@ -66,7 +68,8 @@ python3 -m unittest tests.test_lint_engine tests.test_gcode_parser \
     tests.test_specs tests.test_spec_context tests.test_stock_model \
     tests.test_tool_shape tests.test_readout tests.test_ir tests.test_editor_analysis \
     tests.test_control_contract tests.test_plot_geometry tests.test_playback \
-    tests.test_assist_format tests.test_program_file tests.test_corners tests.test_drilling tests.test_material_check
+    tests.test_assist_format tests.test_program_file tests.test_corners \
+    tests.test_drilling tests.test_material_check
 
 # 2. Everything, including the Qt tests (needs requirements.txt)
 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests
@@ -97,6 +100,30 @@ The AI tests use test doubles. Live model comparisons are separate
   Preserve source line numbers, skipped contour rows and the order of
   moves in a cycle.
 
+## Supporting a G-code
+
+The simulation stops at every G-code it does not know to be safe. Reading
+past one used to draw `G53` as a move to the work zero. To add a code:
+
+1. Move it from `UNSUPPORTED` to `SIMULATED` in
+   [fanuc_support.py](vibe_cnc/fanuc_support.py), or list it under `NO_EFFECT`
+   if it moves nothing and shifts no coordinates.
+2. Put its geometry in a module of its own, as
+   [fanuc_drilling.py](vibe_cnc/fanuc_drilling.py) does, and name the manual and
+   section it follows. Where a machine parameter decides, say so and draw only
+   what holds either way.
+3. Report what the control refuses, with its alarm number, and draw nothing for
+   it. Give the rule a severity in [fanuc_lint.py](vibe_cnc/fanuc_lint.py).
+4. Add it to the [dialect](specs/fanuc_0i_tf/dialect.toml), which feeds
+   completion and the AI prompts, and to the
+   [simulation limits](README.md#simulation-limits).
+5. Refuse it in [fanuc_export.py](vibe_cnc/fanuc_export.py) if CAMotics would
+   read its words differently.
+
+The [material check](vibe_cnc/material_check.py) reports only what is certain
+and stays silent where the material is not known. A change to it must raise no
+finding on a sound program.
+
 ## Spec files
 
 [The FANUC profile](specs/fanuc_0i_tf/) contains the dialect and G70–G76
@@ -116,7 +143,7 @@ expansion in Python. Adding a folder alone cannot add controller support.
 ## Commits
 
 Use [Conventional Commits](https://www.conventionalcommits.org/) with
-`feat`, `fix`, `docs`, `test`, `refactor` or `chore`. Add a scope where it helps,
+`feat`, `fix`, `perf`, `docs`, `test`, `refactor` or `chore`. Add a scope where it helps,
 as in `fix(plot): preserve the cursor position during zoom`. Explain the
 reason and any unverified behaviour in the body.
 
