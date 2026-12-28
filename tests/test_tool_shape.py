@@ -11,7 +11,7 @@ from vibe_cnc.tool_shape import (ThreadingTool, TurningTool, blade_outline, dril
 OD = {"t": 1, "name": "CNMG1204P-S External", "type": "turn_rough",
       "insert_radius_mm": 0.8, "holder": "PCLNR2525", "nose_direction": 2}
 BORING = {"t": 11, "name": "DCMT11T308 Internal", "type": "turn_finish",
-          "insert_radius_mm": 0.4, "holder": "SDJCR2020", "nose_direction": 3}
+          "insert_radius_mm": 0.8, "holder": "SDJCR2020", "nose_direction": 3}
 
 
 class CodeTests(unittest.TestCase):

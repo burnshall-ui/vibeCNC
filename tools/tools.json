@@ -41,7 +41,7 @@
       "t": 11,
       "name": "DCMT11T308 Internal",
       "type": "turn_finish",
-      "insert_radius_mm": 0.4,
+      "insert_radius_mm": 0.8,
       "holder": "SDJCR2020",
       "limits": {
         "vc_max": 220,
