@@ -4,17 +4,19 @@
 # blocks at once, the half section to show the part at a useful size. So they
 # stand side by side, and the tool library, the macros and the assist share
 # one strip below the simulation. A click on a tab opens it; a click on the
-# open tab folds the panel down to its row of tabs, and the simulation gets
-# the height. The window decides what folding means for its splitter -- this
+# open tab, or on the button at the end of the row, folds the panel down to its
+# row of tabs, and the simulation gets the height. That button used to be a
+# small arrow in the colour of the tabs, and was overlooked. The window decides what folding means for its splitter -- this
 # says when it happens.
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 # Qt's QWIDGETSIZE_MAX, which PyQt6 does not export: "no maximum".
 NO_MAXIMUM = 16777215
 
-FOLD = "▾"
-UNFOLD = "▴"
+# Of the same length, so the tabs beside the button stay where they are.
+FOLD = "▼ HIDE PANEL"
+UNFOLD = "▲ SHOW PANEL"
 
 
 class FoldPanel(QWidget):
@@ -32,7 +34,8 @@ class FoldPanel(QWidget):
         self._bar_layout.setContentsMargins(0, 0, 0, 0)
         self._bar_layout.setSpacing(1)
         self.toggle = QPushButton(FOLD)
-        self.toggle.setObjectName("PanelTab")
+        self.toggle.setObjectName("PanelFold")
+        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle.clicked.connect(lambda: self.set_folded(not self._folded))
         self._bar_layout.addWidget(self.toggle)
 

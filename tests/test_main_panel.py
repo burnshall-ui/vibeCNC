@@ -335,14 +335,29 @@ class OperatorPanelTests(PanelCase):
 
     def test_the_two_rows_share_their_columns(self):
         win = self.window()
-        machine = [win.btnCycleStart, win.btnFeedHold, win.btnReset,
-                   win.btnOptStop, win.btnSingleBlock, win.lblRunState]
+        machine = [win.btnCycleStart, win.btnFeedHold, win.lblRunState,
+                   win.btnReset, win.btnOptStop, win.btnSingleBlock]
         program = [win.btnOpen, win.btnSave, win.btnSim,
                    win.btnAna, win.btnGen, win.btnSettings]
 
         for above, below in zip(machine, program):
             self.assertEqual(above.geometry().x(), below.geometry().x())
             self.assertEqual(above.geometry().width(), below.geometry().width())
+        self.assertEqual(machine, sorted(machine, key=lambda key: key.geometry().x()))
+
+    def test_the_fold_button_stands_out_from_the_tabs_and_keeps_its_size(self):
+        win = self.window()
+        def colour_and_place():
+            picture = win.dock.toggle.grab().toImage()
+            return picture.pixelColor(6, picture.height() // 2).name(), win.dock.toggle.geometry()
+
+        tab = win.dock.tabs[1].grab().toImage()
+        opened = colour_and_place()
+        win.dock.set_folded(True)
+        self.app.processEvents()
+        self.assertEqual(colour_and_place(), opened)
+        self.assertNotEqual(opened[0], tab.pixelColor(6, tab.height() // 2).name())
+        self.assertIn("SHOW", win.dock.toggle.text())
 
     def test_the_machine_row_sits_above_the_program_row(self):
         win = self.window()

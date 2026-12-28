@@ -231,8 +231,9 @@ class Main(QMainWindow):
         self.btnGen = QPushButton("AI GENERATE"); self.btnGen.setObjectName("Softkey")
         self.btnSettings = QPushButton("SETTINGS"); self.btnSettings.setObjectName("Softkey")
 
-        machine_row = [self.btnCycleStart, self.btnFeedHold, self.btnReset,
-                       self.btnOptStop, self.btnSingleBlock, self.lblRunState]
+        # The run state stands with the three keys that change it.
+        machine_row = [self.btnCycleStart, self.btnFeedHold, self.lblRunState,
+                       self.btnReset, self.btnOptStop, self.btnSingleBlock]
         program_row = [self.btnOpen, self.btnSave, self.btnSim,
                        self.btnAna, self.btnGen, self.btnSettings]
         self._panel_buttons = [w for w in machine_row + program_row

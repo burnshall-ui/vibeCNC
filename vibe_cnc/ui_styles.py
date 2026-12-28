@@ -33,6 +33,11 @@ def stylesheet(colors: dict) -> str:
     QPushButton#PanelTab:checked {{ background:{colors['FANUC_YELLOW']}; }}
     QPushButton#PanelTab:!checked {{ background:#E0B300; opacity:0.75; }}
 
+    /* Not one of the tabs: dark in the yellow row, so it is seen as a button. */
+    QPushButton#PanelFold {{ background:{colors['BG_DARK']}; color:{colors['FANUC_YELLOW']}; font-weight:bold; padding:4px 14px; border:2px solid {colors['FANUC_YELLOW']}; }}
+    QPushButton#PanelFold:hover {{ background:{colors['FANUC_YELLOW']}; color:#000; }}
+    QPushButton#PanelFold:pressed {{ background:#CC9900; color:#000; }}
+
     /* Control Buttons (Fanuc-Style) */
     QPushButton#CycleStart {{
         background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #00DD00, stop:1 #009900);
