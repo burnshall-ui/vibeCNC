@@ -77,6 +77,7 @@ Settings are saved locally. Existing configurations keep their own values.
    You can inspect the blank
    even before adding moves to a new program.
 2. Turn off **SINGLE BLOCK**, turn on **OPT STOP** and press **CYCLE START**.
+   With **SINGLE BLOCK** on, each press runs one block and goes past comments.
    Playback pauses at `N110 M01`. Resume to reach `N120 M00`, which always
    pauses. **FEED HOLD** pauses manually. **Esc** resets playback.
 3. Try [fanuc_two_diameters.nc](tests/fixtures/fanuc_two_diameters.nc).

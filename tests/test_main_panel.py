@@ -309,6 +309,50 @@ class OperatorPanelTests(PanelCase):
 
         self.assertNotIn("CNC: RESET", self.log(win))
 
+    HEADED = "(SHAFT)\n(STOCK D40 L50)\n\n" + PROGRAM
+
+    def press(self, win, key, wait=60):
+        QTest.mouseClick(key, Qt.MouseButton.LeftButton)
+        QTest.qWait(wait)
+
+    def test_every_press_in_single_block_does_something_to_see_at_once(self):
+        win = self.window(self.HEADED)
+        win.btnSingleBlock.setChecked(True)
+        for line in (4, 5, 6):
+            self.press(win, win.btnCycleStart)
+            self.assertEqual((win.sim_state, win.sim_shown_line), ("PAUSED", line))
+            self.assertIn(f"line {line}", win.lblRunState.text())
+            self.assertIn("switch SINGLE BLOCK off", win.status.currentMessage())
+        self.press(win, win.btnSingleBlock)
+        self.press(win, win.btnCycleStart, 0)
+        self.assertEqual(win.sim_state, "RUNNING")
+
+    def test_a_key_that_has_nothing_to_do_says_so(self):
+        win = self.window("")
+        self.press(win, win.btnCycleStart)
+        self.assertEqual(win.sim_state, "STOPPED")
+        self.assertIn("No program", win.status.currentMessage())
+        self.press(win, win.btnFeedHold)
+        self.assertIn("Nothing is running", win.status.currentMessage())
+        win = self.window(self.HEADED)
+        self.press(win, win.btnCycleStart, 0)
+        self.press(win, win.btnFeedHold)
+        self.assertIn("CYCLE START carries on", win.status.currentMessage())
+        self.press(win, win.btnFeedHold)
+        self.assertIn("Already on hold", win.status.currentMessage())
+
+    def test_single_block_left_on_is_said_at_the_next_start(self):
+        win = self.window()
+        self.assertNotIn("SINGLE BLOCK", win.status.currentMessage())
+        win.btnSingleBlock.setChecked(True)
+        win._save_state()
+        again = self.module.Main()
+        self.addCleanup(again.deleteLater)
+        self.assertTrue(again.btnSingleBlock.isChecked())
+        self.assertIn("SINGLE BLOCK is on", again.status.currentMessage())
+        again.btnSingleBlock.setChecked(False)
+        again._save_state()
+
     def test_the_program_running_to_its_end_returns_to_stop(self):
         win = self.window()
         self.start(win)

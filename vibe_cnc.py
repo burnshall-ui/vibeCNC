@@ -629,6 +629,9 @@ class Main(QMainWindow):
     def _sim_start(self):
         if self.sim_state == "RUNNING":
             return
+        if not self.editor.toPlainText().strip():
+            self.status.showMessage("No program to run. Open one with FILE, or type it.", 0)
+            return
         fresh = self.sim_state == "STOPPED"
         if fresh:
             # Start can beat the editor's delayed redraw.
@@ -642,7 +645,8 @@ class Main(QMainWindow):
             self.plotter.set_live_max_line(0)
             self.timeline.set_progress(0)
             self.editor.set_sim_line(1)
-        self.sim_timer.start(self._sim_interval())
+        # A single block answers to the press, without the pause between lines.
+        self.sim_timer.start(0 if self.btnSingleBlock.isChecked() else self._sim_interval())
         self.status.showMessage("Simulation running" if fresh else "Simulation resumed", 0)
         self._append_system_message("Simulation started" if fresh else "Simulation resumed")
         self._update_run_state()
@@ -683,7 +687,8 @@ class Main(QMainWindow):
                 self._append_system_message(message)
                 self.status.showMessage(message, 0)
             else:
-                self.status.showMessage("Simulation paused", 0)
+                self.status.showMessage(f"SINGLE BLOCK: line {frame.line} done. CYCLE START runs the next block; "
+                                        "switch SINGLE BLOCK off to run through.", 0)
         else:
             self.sim_timer.setInterval(frame.interval_ms)
             text = self.playback.lines[frame.line - 1]
@@ -693,8 +698,12 @@ class Main(QMainWindow):
         if self.sim_state == "RUNNING":
             self.playback.pause()
             self.sim_timer.stop()
-            self.status.showMessage("Simulation paused", 0)
+            self.status.showMessage("Simulation paused. CYCLE START carries on, RESET goes back to the start.", 0)
             self._update_run_state()
+        elif self.sim_state == "PAUSED":
+            self.status.showMessage("Already on hold. CYCLE START carries on, RESET goes back to the start.", 0)
+        else:
+            self.status.showMessage("Nothing is running. CYCLE START starts the program.", 5000)
 
     def _sim_stop(self):
         self.playback.reset()
@@ -1330,7 +1339,9 @@ class Main(QMainWindow):
         opt = self.settings.value("opt_stop", False, type=bool)
         if opt: self.btnOptStop.setChecked(True)
         sb = self.settings.value("single_block", False, type=bool)
-        if sb: self.btnSingleBlock.setChecked(True)
+        if sb:
+            self.btnSingleBlock.setChecked(True)
+            self.status.showMessage("SINGLE BLOCK is on, as it was left: CYCLE START runs one block at a time.", 0)
 
 def main() -> int:
     # High-DPI Support for Windows 11

@@ -110,6 +110,22 @@ class PlaybackControllerTests(unittest.TestCase):
         p.start()
         self.assertEqual(p.step().line, 3)
 
+    def test_single_block_goes_past_rows_without_code(self):
+        # Five presses on the heading looked as if the key did nothing.
+        p = self.run_program("%\n(SHAFT)\n\n(STOCK D40 L50) \nN10 G21\n(NOTE)\nG00 X40. Z2. (GO)\nM30\n%")
+        stops = []
+        while p.state != 'STOPPED':
+            stops.append(p.step(single_block=True).line)
+            if p.state == 'PAUSED':
+                p.start()
+        self.assertEqual(stops, [5, 7, 8])
+        # Running through, the highlight still passes over every row.
+        p.start()
+        self.assertEqual([p.step().line for _ in range(5)], [1, 2, 3, 4, 5])
+        # Nothing but comments: it ends instead of stopping at each.
+        p = self.run_program("(A)\n(B)")
+        self.assertEqual(p.step(single_block=True).reason, 'eof')
+
     def test_cycle_stop_is_checked_only_after_the_last_move(self):
         p = self.cycle()
         self.assertEqual(p.index.weights(), [1.] + [0.4] * 5 + [1.])

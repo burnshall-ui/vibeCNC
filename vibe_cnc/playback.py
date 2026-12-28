@@ -111,6 +111,9 @@ class PlaybackController:
         self.index = index if index is not None else PlaybackIndex(analysis.toolpath)
         # Keep the editor's last empty row even when splitlines() omits it.
         self.lines = tuple(line.strip() for line in (analysis.source or '').split('\n'))
+        # Rows without a word of code: comments, empty ones and the tape mark.
+        self._silent = frozenset(block.line for block in analysis.blocks
+                                 if not getattr(block, 'code', '-').strip('% \t'))
         self.reset()
 
     def reset(self):
@@ -167,7 +170,10 @@ class PlaybackController:
 
         # P/Q contour rows are already included in the cycle's own path.
         line = self.current_line + 1
-        while line in self.analysis.toolpath.skipped:
+        while (line in self.analysis.toolpath.skipped
+               # One press, one block: stopping at every line of the heading
+               # looked as if the keys did nothing.
+               or single_block and line in self._silent):
             line += 1
         limit = self.analysis.limit
         if limit is not None and line >= limit.stop_before:
