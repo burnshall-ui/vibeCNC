@@ -51,6 +51,7 @@ def compensation_findings(analysis, snippet):
     current_tool = None
     tool_map = analysis.tool_items
     library_reported = False
+    incomplete = set()      # tools whose record was reported: once is enough
 
     for ln in lines:
         if ln.line not in analysis.modal:
@@ -77,6 +78,10 @@ def compensation_findings(analysis, snippet):
 
         # Compensation on/off
         if enable:
+            # G42 after G41 changes the side in offset mode, which the control
+            # does on an arc too (B-64604EN-1/01, 5.4.3): only the way in from G40
+            # has to be a straight line.
+            pending_entry = pending_entry or not comp_active
             comp_active = True
             # Tool radius exists?
             if not analysis.tools_available:
@@ -84,10 +89,11 @@ def compensation_findings(analysis, snippet):
                     finds.append(Diagnostic(ln.line, WARNING, "TOOL_LIBRARY_UNAVAILABLE",
                                             "Cannot read tools.json. Tool compensation is unavailable."))
                     library_reported = True
-            elif current_tool is not None:
+            elif current_tool is not None and current_tool not in incomplete:
                 tool = tool_map.get(current_tool, {})
                 r = insert_radius(tool)
                 if r <= 0.0:
+                    incomplete.add(current_tool)
                     finds.append(Diagnostic(ln.line, WARNING, "TNR_NO_RADIUS",
                                             f"Tool T{current_tool:02d}: insert_radius_mm missing "
                                             "(tools.json).", token=f"T{current_tool:02d}"))
@@ -95,11 +101,11 @@ def compensation_findings(analysis, snippet):
                     # Only worth saying once there is a radius to
                     # compensate with -- without one nothing is offset and
                     # the tip number makes no difference either way.
+                    incomplete.add(current_tool)
                     finds.append(Diagnostic(ln.line, WARNING, "TNR_NO_NOSE_DIRECTION",
                                             f"Tool T{current_tool:02d}: nose_direction missing (tools.json) "
                                             "— compensation assumes 0 (nose point = centre).",
                                             token=f"T{current_tool:02d}"))
-            pending_entry = True
         if 40 in ln.g_codes:
             comp_active = pending_entry = False
         # A rapid that names one axis while the other is unknown draws nothing.

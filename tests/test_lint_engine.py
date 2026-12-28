@@ -477,6 +477,21 @@ class LeadInTests(unittest.TestCase):
         self.assertEqual(self.found("G41\n(G01 X1)\n\n\n\n\nG04 X2\nW2"),
                          [(8, "TNR_LEADIN_RAPID")])
         self.assertEqual(self.found("G42\nG02 U4 R2"), [(2, "TNR_LEADIN_ARC")])
+
+    def test_a_change_of_side_on_an_arc_is_no_lead_in(self):
+        # A race roughed to and fro with a round insert, as it runs in a shop.
+        race = ("G00 X110. Z-37.7\nG01 G41 X105. F0.35\nG03 Z-18.3 R20.825\nG02 G42 Z-37.7 R14.904\n"
+                "G03 G41 Z-18.3 R12.25\nG00 G40 X130.")
+        self.assertEqual(self.found(race), [])
+        # Off and on again it is one.
+        self.assertEqual(self.found(race + "\nG01 G41 Z-20.\nG40 X131.\nG41 G02 X133. Z-21. R5."),
+                         [(9, "TNR_LEADIN_ARC")])
+
+    def test_a_tool_without_a_radius_is_named_once(self):
+        found = LintEngine(make_cfg()).run_all(
+            "T0202\nG00 X50. Z2.\nG01 G41 X48. F0.2\nZ-5.\nG01 G42 X52.\nG40 X55.\nT0303\nG01 G41 X50.\n"
+            "G40 X55.\nT0202\nG01 G41 X50.", snippet=True)
+        self.assertEqual([(f.line, f.token) for f in rules(found, "TNR_NO_RADIUS")], [(3, "T02"), (8, "T03")])
         self.assertFalse(self.found("G42 G01 X20\nG02 Z-2 R2"))
         self.assertFalse(self.found("G42\nG01 W1\nG02 X2 R2"))
 
