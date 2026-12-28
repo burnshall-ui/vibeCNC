@@ -34,6 +34,7 @@ from vibe_cnc.fold_panel import FoldPanel
 from vibe_cnc.dro_panel import DroPanel
 from vibe_cnc.timeline import Timeline
 from vibe_cnc.playback import PlaybackController, PlaybackFrame
+from vibe_cnc.program_file import NEW_ENCODING, FileFormat, read_program, write_program
 from vibe_cnc.dialogs import FindReplaceDialog, MacroEditorDialog, ToolEditorDialog, SettingsDialog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +53,8 @@ class Main(QMainWindow):
         self.settings = QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
                                   "VibeCNC", "VibeCNC")
         self.current_file = None
+        self.file_format = FileFormat()
+        self._saved_text = ""       # what is on disk, capitalised as the editor does it
         self._ai_busy = False
 
         # --- Simulation State ---
@@ -810,8 +813,33 @@ class Main(QMainWindow):
                 # Lambda with default argument to capture filepath
                 action.triggered.connect(lambda checked=False, p=filepath: self._open_recent_file(p))
 
+    # --- Unsaved changes ---
+    def _as_saved(self, text: str) -> str:
+        """The text as the editor would leave it. It capitalises a loaded
+        program by itself, and that alone is no change of the operator's."""
+        return "\n".join(map(self.control.profile.syntax.uppercase, text.split("\n")))
+
+    def has_unsaved_changes(self) -> bool:
+        return self._as_saved(self.editor.toPlainText()) != self._saved_text
+
+    def _may_replace_program(self) -> bool:
+        """Ask before the program in the editor is lost. False: leave it there."""
+        if not self.has_unsaved_changes():
+            return True
+        name = os.path.basename(self.current_file) if self.current_file else "The program"
+        reply = QMessageBox.question(
+            self, "Unsaved changes", f"{name} has unsaved changes. Save them?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save)
+        if reply == QMessageBox.StandardButton.Save:
+            return self.action_save()
+        return reply == QMessageBox.StandardButton.Discard
+
     def _open_file_dialog(self):
         """Open normal file dialog"""
+        if not self._may_replace_program():
+            return
         path, _ = QFileDialog.getOpenFileName(self, "Open Program", "", "G-Code (*.nc *.txt *.tap *.gcode);;All Files (*)")
         if path:
             self._load_file(path)
@@ -828,13 +856,13 @@ class Main(QMainWindow):
                 self._update_recent_files_menu()
             return
 
-        self._load_file(filepath)
+        if self._may_replace_program():
+            self._load_file(filepath)
 
     def _load_file(self, path):
         """Load file into editor"""
         try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
+            content, file_format = read_program(path)
         except OSError as e:
             msg = e.strerror if getattr(e, "strerror", None) else str(e)
             QMessageBox.warning(self, "Open Failed", f"{path}\n\n{msg}")
@@ -842,7 +870,9 @@ class Main(QMainWindow):
             return
 
         self.editor.setPlainText(content)
+        self._saved_text = self._as_saved(self.editor.toPlainText())
         self.current_file = path
+        self.file_format = file_format
         title = f"PROGRAM (EDIT) — {os.path.basename(path)} — Vibe CNC"
         self.title_center.header.setText(title)
         self.editor.clear_error_lines()
@@ -856,29 +886,36 @@ class Main(QMainWindow):
         """Called by shortcut - open dialog"""
         self._open_file_dialog()
 
-    def action_save(self):
+    def action_save(self) -> bool:
+        """Save the program the way its file had it. False when nothing was written."""
         target_path = self.current_file
         if not target_path:
             target_path, _ = QFileDialog.getSaveFileName(self, "Save Program", "YOUR_PART.nc", "G-Code (*.nc *.txt *.tap *.gcode)")
             if not target_path:
-                return
+                return False
 
+        text = self.editor.toPlainText()
         try:
-            with open(target_path, "w", encoding="utf-8") as f:
-                f.write(self.editor.toPlainText())
-        except OSError as e:
+            written = write_program(target_path, text, self.file_format)
+        except (OSError, UnicodeError) as e:
             msg = e.strerror if getattr(e, "strerror", None) else str(e)
             QMessageBox.warning(self, "Save Failed", f"{target_path}\n\n{msg}")
             self.status.showMessage("❌ Save failed", 5000)
-            return
+            return False
 
+        converted = written.encoding != self.file_format.encoding
+        self.file_format = written
+        self._saved_text = self._as_saved(text)
         self.current_file = target_path
         title = f"PROGRAM (EDIT) — {os.path.basename(target_path)} — Vibe CNC"
         self.title_center.header.setText(title)
-        self.status.showMessage(f"Saved: {os.path.basename(target_path)}", 3000)
+        note = (f" as {NEW_ENCODING.upper()}, its old encoding lacks a character"
+                if converted else "")
+        self.status.showMessage(f"Saved: {os.path.basename(target_path)}{note}", 3000)
 
         # Add to Recent Files
         self._add_to_recent_files(target_path)
+        return True
 
     def _lint_editor(self):
         """Check the current text and mark only errors and warnings."""
@@ -1072,6 +1109,9 @@ class Main(QMainWindow):
 
     # --- Persistence ---
     def closeEvent(self, e: QCloseEvent):
+        if not self._may_replace_program():
+            e.ignore()
+            return
         self._save_state()
         # Stop the repeating timers before the widgets they fire into are torn
         # down. A timer that fires into a half-destroyed widget tree is the

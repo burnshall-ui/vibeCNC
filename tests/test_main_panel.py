@@ -1043,5 +1043,92 @@ class PlaybackPanelTests(PanelCase):
         self.assertEqual(win._cycle_interval(), 40)
 
 
+
+class UnsavedChangesTests(PanelCase):
+    """Neither closing nor opening another file may lose what was typed."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.first = self.file("first.nc", "(für Müller)\r\ng00 x10.\r\n".encode("cp1252"))
+        self.other = self.file("other.nc", b"G00 X99.\n")
+        self.win = self.module.Main()
+        self.addCleanup(self.win.deleteLater)
+
+    def file(self, name, data):
+        path = os.path.join(self.folder.name, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def content(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def asked(self, action, reply=None):
+        """How often the action asked, answering with reply."""
+        with mock.patch.object(self.module.QMessageBox, "question", return_value=reply) as ask:
+            self.result = action()
+        return ask.call_count
+
+    def test_a_program_nobody_changed_is_not_asked_about(self):
+        self.assertEqual(self.asked(self.win.close), 0)
+        self.win._load_file(self.first)
+        QTest.qWait(20)     # the editor capitalises the file by itself
+        self.assertEqual(self.win.editor.toPlainText(), "(für Müller)\nG00 X10.\n")
+        self.assertEqual(self.asked(lambda: self.win._open_recent_file(self.other)), 0)
+        self.assertEqual(self.win.editor.toPlainText(), "G00 X99.\n")
+
+    def test_undoing_the_change_makes_it_unchanged_again(self):
+        self.win._load_file(self.other)
+        QTest.keyClicks(self.win.editor, "M8")
+        self.assertTrue(self.win.has_unsaved_changes())
+        while self.win.has_unsaved_changes() and self.win.editor.document().isUndoAvailable():
+            self.win.editor.undo()
+        self.assertFalse(self.win.has_unsaved_changes())
+
+    def test_cancel_keeps_the_window_and_the_program(self):
+        Button = self.module.QMessageBox.StandardButton
+        self.win._load_file(self.first)
+        self.win.editor.setPlainText("G00 X11.")
+        self.win.show()
+        self.assertEqual(self.asked(self.win.close, Button.Cancel), 1)
+        self.assertTrue(self.win.isVisible())
+        self.assertEqual(self.asked(lambda: self.win._open_recent_file(self.other), Button.Cancel), 1)
+        with mock.patch.object(self.module.QFileDialog, "getOpenFileName") as dialog:
+            self.assertEqual(self.asked(self.win.action_open, Button.Cancel), 1)
+        dialog.assert_not_called()
+        self.assertEqual(self.win.editor.toPlainText(), "G00 X11.")
+
+    def test_save_writes_the_file_as_it_was_stored_and_discard_leaves_it(self):
+        Button = self.module.QMessageBox.StandardButton
+        before = self.content(self.first)
+        self.win._load_file(self.first)
+        self.win.editor.setPlainText("(für Müller)\nG00 X11.\n")
+        self.asked(lambda: self.win._open_recent_file(self.other), Button.Discard)
+        self.assertEqual(self.content(self.first), before)
+        self.assertEqual(self.win.editor.toPlainText(), "G00 X99.\n")
+
+        self.win._load_file(self.first)
+        self.win.editor.setPlainText("(für Müller)\nG00 X11.\n")
+        self.win.show()
+        self.assertEqual(self.asked(self.win.close, Button.Save), 1)
+        self.assertFalse(self.win.isVisible())
+        self.assertEqual(self.content(self.first), "(für Müller)\r\nG00 X11.\r\n".encode("cp1252"))
+
+    def test_a_save_that_fails_or_is_cancelled_keeps_the_window(self):
+        Button = self.module.QMessageBox.StandardButton
+        self.win.editor.setPlainText("G00 X11.")
+        self.win.show()
+        with mock.patch.object(self.module.QFileDialog, "getSaveFileName", return_value=("", "")):
+            self.asked(self.win.close, Button.Save)
+        self.assertTrue(self.win.isVisible())
+        self.win.current_file = os.path.join(self.folder.name, "missing", "x.nc")
+        with mock.patch.object(self.module.QMessageBox, "warning") as told:
+            self.asked(self.win.close, Button.Save)
+        told.assert_called_once()
+        self.assertTrue(self.win.isVisible())
+
+
 if __name__ == "__main__":
     unittest.main()
