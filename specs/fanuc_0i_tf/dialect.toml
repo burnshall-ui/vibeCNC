@@ -58,6 +58,7 @@ G74 = "Face grooving / peck drilling cycle (G74 R... / G74 X... Z... P... Q... R
 G75 = "Radial grooving cycle (G75 R... / G75 X... Z... P... Q... R... F...)"
 G76 = "Threading cycle (G76 P... Q... R... / G76 X... Z... R... P... Q... F...)"
 G80 = "Canned cycle cancel"
+G83 = "Front drilling cycle (G83 Z... R... Q... F..., R = way from the start level to point R, e.g. R-3., Q in 0.001 mm in every block, ends with G80)"
 # System A: G90, G92 and G94 are one-block cycles. There is no G91 -- U and W
 # are the incremental words -- and the feed modes are G98 and G99.
 G90 = "Outer/inner diameter cutting cycle, one block (G90 X... Z... R... F...)"

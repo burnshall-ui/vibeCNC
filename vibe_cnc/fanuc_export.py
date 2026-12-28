@@ -25,6 +25,8 @@ def prepare_camotics(source: str) -> CamoticsPreview:
         if corner:
             raise ValueError(f"Line {block.line}: CAMotics would read past {corner[0]} and cut a sharp corner.")
         mode = motion_after(block, mode)
+        if 83 in block.g_codes:
+            raise ValueError(f"Line {block.line}: CAMotics takes R and Q of a G83 for something else.")
         if 50 not in block.g_codes and 96 not in block.g_codes:
             output.append(original)
             continue

@@ -24,7 +24,7 @@ from .ir import SimulationLimit
 SIMULATED = frozenset(
     {"0", "1", "2", "3", "4", "18", "21", "28", "30", "32", "40", "41", "42", "50",
      "54", "55", "56", "57", "58", "59", "65", "70", "71", "72", "73", "74", "75", "76",
-     "90", "92", "94", "96", "97", "98", "99"})
+     "83", "90", "92", "94", "96", "97", "98", "99"})
 
 # Safe to read past: they move nothing and shift no coordinates. Most switch
 # something off, or change how the control follows the path, not where it is.
@@ -33,7 +33,7 @@ NO_EFFECT = frozenset(
      "49", "49.1", "50.1", "50.2", "250", "50.4", "50.5", "50.6", "61", "62", "63", "64",
      "67", "69", "69.1", "80", "91.1", "96.1", "96.2", "96.3", "96.4"})
 
-_DRILLING = "drilling and tapping cycles are not simulated"
+_DRILLING = "of the drilling and tapping cycles only G83 is simulated"
 _POLAR = "polar coordinate interpolation is not simulated"
 _CYLINDER = "cylindrical interpolation is not simulated"
 _PLANE = "only the X/Z plane is supported"
@@ -68,7 +68,7 @@ UNSUPPORTED = {
     "66": _MODAL_CALL, "66.1": _MODAL_CALL,
     "68.1": "coordinate system rotation is not simulated",
     "81.1": "oscillation is not simulated",
-    **dict.fromkeys(("81", "82", "83", "83.1", "83.5", "83.6", "84", "84.2", "85",
+    **dict.fromkeys(("81", "82", "83.1", "83.5", "83.6", "84", "84.2", "85",
                      "87", "87.5", "87.6", "88", "89"), _DRILLING),
 }
 

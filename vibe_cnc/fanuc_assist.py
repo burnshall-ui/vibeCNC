@@ -94,7 +94,7 @@ def _inventory(code, macros, tool_format):
         # A bare G90 or G92 S2500 from another system is no box cycle.
         target = any(block.text(a) for a in "XZUW")
         cycles.update(f"G{g}" for g in block.g_codes
-                      if 70 <= g <= 76 or (g in (90, 92, 94) and target))
+                      if 70 <= g <= 76 or (g in (83, 90, 92, 94) and target))
         for letter, digits in block.words:
             if letter == tool_format.address and digits.isdigit():
                 tools.setdefault(int(digits), f"{letter}{digits}")

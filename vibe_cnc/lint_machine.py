@@ -11,13 +11,17 @@ from .tool_data import insert_radius, tip_number
 
 def spindle_findings(analysis) -> List[Diagnostic]:
     """Report the first cut or cycle in each interval without a spindle start."""
+    # A hole beside the centre line is drilled by a driven tool, with the main
+    # spindle held. The M-code that starts one is the machine builder's.
     cuts = {move.line for move in analysis.toolpath.moves if move.purpose != "rapid"}
+    driven = {move.line for move in analysis.toolpath.moves
+              if move.purpose == "cut" and move.start[0] and analysis.modal[move.line].get("drill")}
     found = []
     reported = False
     for line, state in analysis.modal.items():
         if state["spindle"] in ("M03", "M04"):
             reported = False
-        elif not reported and (line in cuts or line in analysis.cycle_lines):
+        elif not reported and line not in driven and (line in cuts or line in analysis.cycle_lines):
             found.append(Diagnostic(line, ERROR, "SPINDLE_NOT_STARTED",
                                     "The tool cuts with the spindle not running: no M03 or M04 "
                                     "before this move, or an M05 since.",
@@ -115,6 +119,34 @@ def compensation_findings(analysis, snippet):
                                 hint="Cancel compensation with G40 before the program ends."))
 
     return finds
+
+
+def drilling_findings(analysis) -> List[Diagnostic]:
+    """Point R of a G83 inside the material: the drill gets there at rapid.
+
+    The front of the material at the hole is the face, STOCK or Z0, or
+    further in where the program has cut across the hole or drilled it."""
+    path = analysis.toolpath
+    face = path.stock.z_front if path.stock else 0.0
+    found, ends, before = [], [], None
+    for move in path.moves:
+        x, z = move.start
+        if (move.purpose == "cut" and before is not None and before.purpose == "rapid"
+                and before.line == move.line and analysis.modal[move.line].get("drill")
+                and move.end[1] < z):
+            front = min([face] + [cut_z for cut_x, cut_z in ends if cut_x <= x + 1e-6])
+            if z < front - 1e-6:
+                assumed = "" if path.stock else " (no STOCK comment, so the face is taken at Z0)"
+                found.append(Diagnostic(
+                    move.line, ERROR, "DRILL_R_IN_MATERIAL",
+                    f"G83: point R is at Z{z:g}, behind the material's front at Z{front:g}{assumed}. The "
+                    "drill gets there at rapid.",
+                    hint="R is the way from the start level to point R. Shorten it so that point R "
+                         "stays in front of the material."))
+        if move.purpose != "rapid":
+            ends.append(move.end)
+        before = move
+    return found
 
 
 def _obstruction(stock, cut, home, z):

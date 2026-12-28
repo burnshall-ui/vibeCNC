@@ -6,7 +6,7 @@ from .diagnostics import ERROR, INFO, WARNING, Diagnostic
 from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, word
 from .fanuc_support import stray_commas, unknown_g_codes
 from .lint_cycles import card_findings, groove_step_findings
-from .lint_machine import clearance_findings, compensation_findings, spindle_findings
+from .lint_machine import clearance_findings, compensation_findings, drilling_findings, spindle_findings
 
 
 def is_snippet(code: str) -> bool:
@@ -58,6 +58,9 @@ class FanucRules:
         "BLOCK_NUMBER_TWICE": ERROR,        # the cycle may run the wrong blocks
         "THREAD_ALLOWANCE": ERROR,          # the whole thread height in one pass
         "CYCLE_TOO_MANY_PASSES": WARNING,
+        "DRILL_STILL_ON": ERROR,
+        "DRILL_R_AWAY": WARNING,
+        "DRILL_Q_MISSING": WARNING,
         "CODE_AFTER_END": WARNING,
     }
 
@@ -183,6 +186,7 @@ class FanucRules:
                 finds.extend(spindle_findings(analysis))
             finds.extend(compensation_findings(analysis, snippet))
             finds.extend(groove_step_findings(analysis))
+            finds.extend(drilling_findings(analysis))
             finds.extend(self._parser_findings(analysis, finds))
         return finds
 

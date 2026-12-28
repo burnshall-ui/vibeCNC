@@ -59,9 +59,9 @@ class SimulationLimitTests(unittest.TestCase):
         return limit and limit.word
 
     def test_every_code_is_simulated_harmless_or_stops(self):
-        # Read past, G53 was drawn to the work zero, G83 as a rapid into the
+        # Read past, G53 was drawn to the work zero, G84 as a rapid into the
         # part and G34 as whatever move came before it.
-        for word in ("G53 X0 Z0", "G83 Z-30 Q5000 F0.1", "G84 Z-10", "G87 X10", "G34 Z-20 F1.5",
+        for word in ("G53 X0 Z0", "G85 Z-30 F0.1", "G83.6 Z-9", "G84 Z-10", "G87 X10", "G34 Z-20 F1.5",
                      "G68", "G112", "G07.1 C30", "G31 Z-5", "G29 X0", "G27 X0", "G28.2 U0", "G51.2"):
             with self.subTest(word=word):
                 a = GCodeParser(tools={}).analyze(f"G00 X20 Z2\n{word}\nG01 Z-5")

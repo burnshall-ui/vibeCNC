@@ -24,6 +24,10 @@ class ModalState:
     """One execution context. Unspecified display groups start unknown."""
 
     mode: str = 'G00'
+    # The drilling cycle in force, or None. A group of its own: it runs beside
+    # the motion mode, which is there again after G80. G00, G01 and the rest of
+    # the motion modes end it too.
+    drill: str | None = None
     comp: str = 'G40'
     plane: str | None = None
     units: str | None = None
@@ -41,6 +45,10 @@ class ModalState:
 
     def apply_g(self, g: int):
         """One-shot calls leave group 01 in force."""
+        if g in _MOTION or g == 80:
+            self.drill = None
+        elif g == 83:
+            self.drill = 'G83'
         if g in (0, 1, 2, 3, 32):
             self.mode = f'G{g:02d}'
         elif g in (90, 92, 94):
@@ -60,6 +68,13 @@ class ModalState:
             self.wcs = f'G{g}'
         elif g in (40, 41, 42):
             self.comp = f'G{g}'
+
+    def motion_for(self, block: Block) -> str:
+        """What the X and Z of this block mean before its own motion code:
+        G83 while drilling, else the motion mode."""
+        codes = [g for g in block.g_codes if g in _MOTION or g in (80, 83)]
+        drills = codes[-1] == 83 if codes else self.drill is not None
+        return 'G83' if drills else self.mode
 
     def apply_auxiliary(self, line: Block, tool_format) -> bool:
         """Apply F/S/M/T and report an explicit tool call, even a repeated one."""
@@ -96,7 +111,7 @@ class ModalState:
 
     def snapshot(self) -> dict:
         """Capture the display fields without retaining mutable cycle state."""
-        return {'motion': self.mode, 'plane': self.plane, 'units': self.units,
+        return {'motion': self.mode, 'drill': self.drill, 'plane': self.plane, 'units': self.units,
                 'comp': self.comp, 'feed_mode': self.feed_mode, 'css': self.css,
                 'wcs': self.wcs, 'spindle': self.spindle, 'tool': self.tool,
                 's': self.s, 's_max': self.s_max, 'f': self.f}

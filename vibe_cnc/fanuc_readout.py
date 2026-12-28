@@ -3,7 +3,7 @@
 from .readout import ReadoutState
 
 
-CODE_ORDER = ('motion', 'plane', 'units', 'comp', 'feed_mode', 'css', 'wcs', 'spindle')
+CODE_ORDER = ('motion', 'drill', 'plane', 'units', 'comp', 'feed_mode', 'css', 'wcs', 'spindle')
 MOVE_CODES = {'rapid': 'G00', 'cut': 'G01', 'finish': 'G01', 'thread': 'G32'}
 MOTION_CODES = {'G00', 'G01', 'G02', 'G03', 'G32', 'G90', 'G92', 'G94'}
 

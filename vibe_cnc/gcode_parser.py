@@ -15,6 +15,7 @@ from .fanuc_corners import blocks_to_next_move, corner_words, resolve_corner
 from .fanuc_blocks import Block, read_blocks, read_stock
 from .fanuc_support import simulation_limit
 from .fanuc_cycle_calls import CycleCalls
+from .fanuc_drilling import DrillCycle
 from .fanuc_cycles import (PATTERN_PASS_LIMIT, ROUGHING_PASS_LIMIT, box_corners,
                            pattern_passes, roughing_levels, roughing_pass)
 from .fanuc_tools import FANUC_TOOLS
@@ -96,6 +97,7 @@ class GCodeParser:
     def reset(self):
         self.state = ModalState()
         self._calls = CycleCalls()
+        self._drill = DrillCycle()
 
         self.x = 0.0  # Diameter
         self.z = 0.0  # Longitudinal axis
@@ -261,8 +263,9 @@ class GCodeParser:
             return
 
         # Validate before applying any words, including arguments on a macro call.
-        limit = simulation_limit(line, line_num, self.mode, self.comp)
-        if limit is None and corner_words(line, self.mode):
+        motion = self.state.motion_for(line)
+        limit = simulation_limit(line, line_num, motion, self.comp)
+        if limit is None and corner_words(line, motion):
             # The corner depends on the next move. If that cannot be
             # followed, neither can this one.
             for ahead in blocks_to_next_move(self.blocks, line_num, self._last_row)[0]:
@@ -281,6 +284,8 @@ class GCodeParser:
                     mode = self.mode
                     for row in rows or ():
                         limit = simulation_limit(self.blocks[row - 1], line_num, mode, self.comp)
+                        if limit is None and 83 in self.blocks[row - 1].g_codes:
+                            limit = SimulationLimit(row, line_num, "G83", "a contour cannot hold a drilling cycle")
                         if limit is not None:
                             return limit
                         mode = motion_after(self.blocks[row - 1], mode)
@@ -315,7 +320,18 @@ class GCodeParser:
         if 28 in line.g_codes or 30 in line.g_codes:
             self._unknown |= {axis for axis, named in (('X', line.has_x), ('Z', line.has_z)) if named}
 
+        if self.state.drill is None:
+            self._drill = DrillCycle()
+
         if not NON_MOTION_CODES.isdisjoint(line.g_codes):
+            return
+        if self.state.drill:
+            if self._drill.drills(line):
+                self.cycle_lines.add(line_num)
+                moves, x = self._drill.moves(line, (self.x, self.z), self._warn)
+                for kind, a, b in moves:
+                    self._record_move(kind, a, b, line_num)
+                self.x = x
             return
         if self.mode in BOX_MODES:
             if line.has_x or line.has_z:
