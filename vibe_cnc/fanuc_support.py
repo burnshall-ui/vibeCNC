@@ -138,6 +138,54 @@ def stray_commas(block: Block) -> list[str]:
             if (match[1] or "").upper() not in ("A", "C", "R") or not match[2]]
 
 
+# One address and what follows it up to the next. A slash before a word, with
+# or without a switch number, skips the rest of the block.
+_WORD_AND_REST = re.compile(r"(,?)\s*([A-Z]*)([^A-Z,]*)", re.IGNORECASE)
+_BLOCK_SKIP = re.compile(r"(?:^|(?<=[\s\d.]))/[1-9]?(?=\s*[A-Z])", re.IGNORECASE)
+_NUMBER = re.compile(r"\s*[-+]?\s*(?:[0-9]+\.?[0-9]*|\.[0-9]+)\s*")
+_MALFORMED = "the control stops at a word like this"
+
+
+def malformed_words(block: Block) -> list[tuple[str, str]]:
+    """What is not an address and one number, as (text, what is wrong).
+
+    These were read as far as they made sense: X3.6. as X3.6, Z-1-2. as Z-1
+    and Z--12. not at all. FANUC's alarm lists have an alarm for each, no data
+    after the address, two minus signs, two points, a character that is of no
+    use there; the numbers differ between the controls.
+    """
+    code = re.sub(r"O?<[^>]*>", " ", block.code, flags=re.IGNORECASE)
+    if code.startswith("%") or _MACRO.search(code):
+        return []
+    code = _BLOCK_SKIP.sub(" ", re.sub(r"^:(?=\s*\d)", "O", code))
+    found = []
+    for comma, letters, rest in _WORD_AND_REST.findall(code):
+        text = (letters + rest).strip()
+        if not text or len(letters) == 1 and _NUMBER.fullmatch(rest):
+            continue
+        if comma and (letters.upper() not in ("A", "C", "R") or not re.search("[0-9]", rest)):
+            continue            # stray_commas names it
+        if len(letters) > 2:    # a remark without its parentheses: once is enough
+            return [(text, "this is no word of a program")]
+        found.append((text, _what_is_wrong(letters, rest)))
+    return found
+
+
+def _what_is_wrong(letters: str, rest: str) -> str:
+    odd = re.search(r"[^0-9.+\-\s]", rest)
+    if odd:
+        return f"\"{odd.group()}\" does not belong here"
+    if not letters:
+        return "a number without a letter"
+    if len(letters) > 1 or not re.search("[0-9]", rest):
+        return f"{letters[0].upper()} has no value"
+    if rest.count(".") > 1:
+        return "two decimal points in one number"
+    if re.search(r"[-+]\s*[-+]|[0-9.]\s*[-+]", rest):
+        return "a sign in the wrong place"
+    return "a space inside the number"
+
+
 def _corner_limit(block: Block, mode: str, comp: str) -> tuple[str, str] | None:
     """A corner word whose meaning is not certain, or that is not simulated."""
     if "," in block.code and not is_cut(block, mode):
@@ -162,6 +210,7 @@ def simulation_limit(block: Block, stop_before: int, mode: str,
     found += [(call, "macro and subprogram bodies are not simulated")
               for call in FANUC_MACROS.calls_in(block)]
     found += [(comma, _COMMA) for comma in stray_commas(block)]
+    found += [(text, _MALFORMED) for text, _wrong in malformed_words(block)]
     cycle = next((g for g in block.g_codes if g in DRILLING), None)
     if cycle and motion_after(block, ""):
         # The control drops the cycle and keeps the words: Z is a move then.

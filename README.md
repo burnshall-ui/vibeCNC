@@ -274,7 +274,9 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
   move. Two forms stop the simulation because their meaning depends on the
   machine: `C` without a comma may be the C axis, and `I` or `K` under G41/G42 a
   compensation direction. CAMotics gets no preview of a program with corner words.
-- A G-code missing from G-code system A is reported as `UNKNOWN_G_CODE`.
+- A G-code missing from G-code system A is reported as `UNKNOWN_G_CODE`, and
+  a word that is not one letter and one number, such as `X36..`, `Z--12.` or an
+  `X` without a value, as `MALFORMED_WORD`. The simulation stops before both.
 - The dashed G41/G42 path joins straight moves on inside corners and outside
   up to a right angle. Sharper outside corners and corners with an arc that
   is not tangent stay open.

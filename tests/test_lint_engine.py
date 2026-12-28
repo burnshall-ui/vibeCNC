@@ -76,6 +76,47 @@ class IncompleteAnalysisTests(unittest.TestCase):
         found = LintEngine(make_cfg()).run_all("G01 X30,5 F0.1 (3,5)\nZ-5. ,C\nX40. ,C1.\nZ-9.", snippet=True)
         self.assertEqual([(d.line, d.token) for d in rules(found, "STRAY_COMMA")], [(1, ",5"), (2, ",C")])
 
+    def test_a_word_that_is_no_letter_and_number_is_named_and_stops_the_simulation(self):
+        # Each was read as far as it made sense, or left out, without a word.
+        for word, wrong in (("X36..", "two decimal points"), ("X3.6.", "two decimal points"),
+                            ("Z--12.", "sign"), ("Z-1-2.", "sign"), ("X5.-", "sign"), ("X+-3.", "sign"),
+                            ("X", "X has no value"), ("Z-", "Z has no value"), ("X.", "X has no value"),
+                            ("x", "X has no value"), ("X36.$", '"$"'), ("X=5", '"="'), ("X30/5", '"/"'),
+                            ("X\uff130", '"\uff13"'), ("X3 6.", "space"), ("X 3 0 .", "space"),
+                            ("GX30.", "G has no value"), ("36.", "without a letter"),
+                            ("-5.", "without a letter"), ("PART", "no word")):
+            with self.subTest(word=word):
+                found = LintEngine(make_cfg()).run_all(f"G00 X50. Z2.\n{word} (X..)\nG01 Z-5. F0.1",
+                                                       snippet=True)
+                (named,) = rules(found, "MALFORMED_WORD")
+                self.assertEqual((named.line, named.severity, named.token), (2, "ERROR", word))
+                self.assertIn(wrong, named.message)
+                (limit,) = rules(found, "SIMULATION_INCOMPLETE")
+                self.assertIn("Stopped before line 2", limit.message)
+        found = LintEngine(make_cfg()).run_all("G01 X30. Z F0.1 U1..", snippet=True)
+        self.assertEqual([d.token for d in rules(found, "MALFORMED_WORD")], ["Z", "U1.."])
+        found = LintEngine(make_cfg()).run_all("G01 X30. F0.1\nTURN THE PART, X IS FREE", snippet=True)
+        self.assertEqual([d.token for d in rules(found, "MALFORMED_WORD")], ["TURN"])
+
+    def test_a_word_left_open_after_a_corner_comma_is_named_once(self):
+        found = LintEngine(make_cfg()).run_all("G01 X30. ,C F0.1\nZ-5. ,C1.. \nX40.", snippet=True)
+        self.assertEqual([d.token for d in rules(found, "STRAY_COMMA")], [",C"])
+        self.assertEqual([d.token for d in rules(found, "MALFORMED_WORD")], ["C1.."])
+
+    def test_what_the_control_does_read_is_no_malformed_word(self):
+        for line in ("%", "% O7", "O0001", ":0001", "O0001(SHAFT)", "O<SHAFT_1>", "", "   ", "\t",
+                     "N10G96S180M03", "G 96 S 180", "X 30.", "X- 5.", "X+5.", "X-.5", "X.5 Z5",
+                     "/N10 G00 X5.", "/2 G00 X5.", "N10 /3 X5.", "N10/X5.", "G01 X30.(NOTE)Z-5.", "X5.;$$",
+                     "G01 X30. ,C1. F0.2", "Z-5.,R.5", "G71 P10 Q20 U0.4 W0.1", "G76 P010060 Q100 R0.",
+                     "T0101 M08", "G28 U0 W0", "#100=5+-3", "IF [#1 EQ 1] GOTO 10", "X#1", "X[#1+2.]",
+                     "GOTO 10", "WHILE [#1 LT 5] DO 1", "END 1"):
+            with self.subTest(line=line):
+                found = LintEngine(make_cfg()).run_all(f"G00 X50. Z2.\n{line}\nM30", snippet=True)
+                self.assertEqual(rules(found, "MALFORMED_WORD"), [])
+        # After the end nothing is read.
+        found = LintEngine(make_cfg()).run_all("G00 X50. Z2.\nM30\n%\nANYTHING..", snippet=True)
+        self.assertEqual(rules(found, "MALFORMED_WORD"), [])
+
     def test_header_codes_count_with_a_space_inside(self):
         found = LintEngine(make_cfg(**SHOP_HEADER)).run_all(
             "G 18 G21 G 40 G80 G97 G 54\nG00 X200 Z200\nM30")

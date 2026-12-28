@@ -4,7 +4,7 @@ from typing import List
 
 from .diagnostics import ERROR, INFO, WARNING, Diagnostic
 from .fanuc_blocks import PROGRAM_END_CODES, read_blocks, word
-from .fanuc_support import stray_commas, unknown_g_codes
+from .fanuc_support import malformed_words, stray_commas, unknown_g_codes
 from .lint_cycles import card_findings, groove_step_findings
 from .lint_machine import (clearance_findings, compensation_findings, drilling_findings, spindle_findings,
                            tapping_findings)
@@ -149,7 +149,7 @@ class FanucRules:
                                     "No program end: M30 (or M02) is missing.",
                                     hint="End the program with M30, after the retract."))
 
-        # 5) G-codes and commas the control does not have, up to the end. Said
+        # 5) G-codes, commas and words the control does not have, up to the end. Said
         #    apart from the simulation limit they cause: that one is for a
         #    person to look at, this one can be corrected.
         for ln in lines:
@@ -166,6 +166,12 @@ class FanucRules:
                                         ",C ,R or ,A.", token=comma,
                                         hint="Write decimals with a point, X30.5, and give ,C and ,R "
                                              "a value."))
+            for text, wrong in malformed_words(ln):
+                finds.append(Diagnostic(ln.line, ERROR, "MALFORMED_WORD",
+                                        f"\"{text}\": {wrong}. The control stops there with an alarm.",
+                                        token=text,
+                                        hint="A word is one letter and one number, such as X30.5 or "
+                                             "Z-12. Text goes in parentheses."))
             if ln.stop is not None and ln.stop.kind == "end":
                 break
 

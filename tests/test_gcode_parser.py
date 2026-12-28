@@ -128,9 +128,12 @@ class SimulationLimitTests(unittest.TestCase):
         plain = GCodeParser(tools={}).analyze("G01 X30. Z-5. F0.2\nN10 G00 X50.")
         self.assertEqual(spaced.toolpath, plain.toolpath)
         self.assertEqual(len(plain.toolpath.moves), 2)
-        # An address without a number takes nothing from its neighbour.
-        half_typed = GCodeParser(tools={}).analyze("G01 X Z-5.")
-        self.assertEqual(half_typed.toolpath.moves[0].end, (0.0, -5.0))
+        # An address without a number takes nothing from its neighbour, and the
+        # simulation stops at it, as the control does.
+        half_typed = GCodeParser(tools={}).analyze("G01 Z-2.\nG01 X Z-5.")
+        self.assertEqual(half_typed.blocks[1].words, (("G", "01"), ("Z", "-5.")))
+        self.assertEqual([move.end for move in half_typed.toolpath.moves], [(0.0, -2.0)])
+        self.assertEqual((half_typed.limit.line, half_typed.limit.word), (2, "X"))
 
     def test_tool_change_on_cycle_line_updates_tool_before_cycle_moves(self):
         tools = {
