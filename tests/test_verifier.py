@@ -11,7 +11,7 @@ from vibe_cnc.diagnostics import Diagnostic
 from vibe_cnc.lint_engine import LintEngine
 from vibe_cnc.specs import load_specs
 from vibe_cnc.verifier import (
-    CLEAN, FAILED, MAX_CORRECTIONS, NO_CODE, OUT_OF_ROUNDS, REPEATED, change, code_blocks,
+    CLEAN, FAILED, MAX_CORRECTIONS, NO_CODE, NOT_SIMULATED, OUT_OF_ROUNDS, REPEATED, change, code_blocks,
     dropped, fingerprint, the_code, verify,
 )
 
@@ -203,16 +203,43 @@ class DeleteGuardTests(unittest.TestCase):
             ("G66 P9010", "G66"), ("G66.1 P9010", "G66.1"),
             ("G50 X100 Z50", "G50"), ("G10 L2 P1", "G10"),
             ("G52 Z-80", "G52"), ("G54.1 P1", "G54.1"),
-            ("G12.1", "G12.1"), ("M78 P1000", "M78"),
+            ("G12.1", "G12.1"), ("M78 P1000", "M78"), ("M198 P1000", "M198"),
+            ("G53 X0", "G53"), ("G83 Z-9", "G83"), ("#100=5", "#100"), ("G01 X9 ,C1", ",C"),
         )
         for line, expected in cases:
             with self.subTest(line=line):
-                model = Model(answer(line + "\nG00 X1"), answer("G00 X1"))
+                model = Model(answer(f"{line}\n{G76_POINT}"), answer(G76_RIGHT))
                 outcome = verify(model, "Move", None, linter(), snippet=True, corrections=1)
                 self.assertFalse(outcome.lint_clean)
                 self.assertEqual(outcome.attempts[1].dropped, (expected,))
                 self.assertIs(outcome.best, outcome.draft)
         self.assertEqual(dropped("G50 S2500\nG00 X1", "G00 X1", True), ())
+
+    def test_no_correction_is_asked_for_what_only_the_simulator_cannot_do(self):
+        # The model was told to fix the call and forbidden to touch it.
+        for line in ("M98 P1000", "G65 P9010", "G20", "G01 Z-5. R2."):
+            with self.subTest(line=line):
+                model = Model(answer("G00 X24. Z5.\n" + line))
+                outcome = verify(model, "Move", None, linter(), snippet=True)
+                self.assertEqual((outcome.stop, outcome.corrections, len(model.sent)),
+                                 (NOT_SIMULATED, 0, 1))
+                self.assertFalse(outcome.lint_clean)
+                self.assertEqual([d.rule for d in outcome.best.findings], ["SIMULATION_INCOMPLETE"])
+
+    def test_the_limit_is_not_among_the_findings_sent_back(self):
+        model = Model(answer("M98 P1000\n" + G76_POINT), answer("M98 P1000\n" + G76_RIGHT))
+        outcome = verify(model, "Thread", None, linter(), snippet=True)
+        request = model.sent[1][0][-1]["content"]
+        self.assertIn("Q0.4", request)
+        self.assertNotIn("SIMULATION_INCOMPLETE", request)
+        self.assertEqual((outcome.stop, outcome.corrections), (NOT_SIMULATED, 1))
+        self.assertIs(outcome.best, outcome.attempts[1])
+
+    def test_a_code_the_control_lacks_may_and_should_be_replaced(self):
+        model = Model(answer("G00 X24. Z5.\nG91 G00 X-2."), answer("G00 X24. Z5.\nG00 U-2."))
+        outcome = verify(model, "Move", None, linter(), snippet=True)
+        self.assertIn("UNKNOWN_G_CODE", model.sent[1][0][-1]["content"])
+        self.assertEqual((outcome.stop, outcome.attempts[1].dropped), (CLEAN, ()))
 
     def test_tool_offset_and_macro_call_counts_survive_a_correction(self):
         draft = "T0512\nN10M098P01000\nM98 P1000\nG65 P9010"

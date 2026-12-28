@@ -1,7 +1,7 @@
 from typing import List
 
 from .chuck import Chuck
-from .diagnostics import ERROR, Diagnostic
+from .diagnostics import ERROR, SIMULATION_INCOMPLETE, Diagnostic
 from .ir import Move, ProgramAnalysis
 from .controls import Control, load_control
 from .specs import SpecError, control_of
@@ -39,7 +39,7 @@ class LintEngine:
         if analysis is not None:
             if analysis.limit is not None:
                 limit = analysis.limit
-                finds.append(Diagnostic(limit.line, ERROR, "SIMULATION_INCOMPLETE",
+                finds.append(Diagnostic(limit.line, ERROR, SIMULATION_INCOMPLETE,
                                         limit.message, token=limit.word,
                                         hint="Stock and collision checks cover only earlier moves. "
                                              "Review the unsupported operation manually."))

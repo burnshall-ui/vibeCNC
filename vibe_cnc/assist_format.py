@@ -63,6 +63,9 @@ class AssistFormatter:
                         "of the draft")
         if outcome.stop == verifier.REPEATED:
             done.append("stopped: a correction came back with the findings of an earlier one")
+        elif outcome.stop == verifier.NOT_SIMULATED:
+            done.append("no correction asked for what is left: the simulator cannot follow it, "
+                        "so check it by hand")
         elif outcome.stop == verifier.OUT_OF_ROUNDS:
             done.append(f"stopped after {verifier.MAX_CORRECTIONS} corrections")
         elif outcome.stop == verifier.NO_CODE and outcome.best is not None:

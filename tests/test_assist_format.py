@@ -102,6 +102,7 @@ class VerdictTests(unittest.TestCase):
         result = verifier.Outcome((self.draft,), self.draft, True, verifier.FAILED, '<b>Timeout</b>')
         for stop, text in ((verifier.FAILED, '<b>Timeout</b>'),
                            (verifier.REPEATED, 'findings of an earlier one'),
+                           (verifier.NOT_SIMULATED, 'check it by hand'),
                            (verifier.NO_CODE, 'no single code block')):
             with self.subTest(stop=stop):
                 html = self.fmt.verdict_html(replace(result, stop=stop))

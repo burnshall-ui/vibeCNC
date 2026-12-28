@@ -45,6 +45,16 @@ def blocking(diagnostics: Iterable[Diagnostic]) -> List[Diagnostic]:
     return [d for d in diagnostics if d.severity in (ERROR, WARNING)]
 
 
+# The simulator's own limit, not a fault in the program: a wanted M98 call
+# stays one however often the code is rewritten.
+SIMULATION_INCOMPLETE = "SIMULATION_INCOMPLETE"
+
+
+def correctable(diagnostics: Iterable[Diagnostic]) -> List[Diagnostic]:
+    """The blocking findings that a change to the program can answer."""
+    return [d for d in blocking(diagnostics) if d.rule != SIMULATION_INCOMPLETE]
+
+
 def is_lint_clean(diagnostics: Iterable[Diagnostic]) -> bool:
     """No ERROR and no WARNING. It says the linter found nothing it knows
     about -- not that the program is right."""

@@ -40,7 +40,8 @@ from vibe_cnc.spec_context import cards_for_request, reference
 from vibe_cnc.controls import load_control
 from vibe_cnc.specs import SpecError
 from vibe_cnc.verifier import (
-    CLEAN, FAILED, MAX_CORRECTIONS, NO_CODE, OUT_OF_ROUNDS, REPEATED, generation_request, verify,
+    CLEAN, FAILED, MAX_CORRECTIONS, NO_CODE, NOT_SIMULATED, OUT_OF_ROUNDS, REPEATED,
+    generation_request, verify,
 )
 
 OUT_DIR = os.path.join(ROOT, "_tmp", "generate_eval")
@@ -133,7 +134,8 @@ def summarize(records: List[dict]) -> str:
                f"{sum(r['rejections'] for r in done)} correction(s) rejected")
     stops = Counter(r["stop"] for r in done)
     out.append("Stopped: " + ", ".join(f"{name} {stops[name]}" for name in
-                                        (CLEAN, REPEATED, OUT_OF_ROUNDS, NO_CODE, FAILED)
+                                        (CLEAN, NOT_SIMULATED, REPEATED, OUT_OF_ROUNDS, NO_CODE,
+                                         FAILED)
                                         if stops[name]))
     left = Counter(f["rule"] for r in done if r["best"] is not None
                    for f in r["attempts"][r["best"]]["findings"] if f["severity"] != "INFO")

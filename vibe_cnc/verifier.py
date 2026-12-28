@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Iterable, List, Optional, Tuple
 
 from . import spec_context
-from .diagnostics import Diagnostic, blocking, is_lint_clean, weight
+from .diagnostics import Diagnostic, correctable, is_lint_clean, weight
 from .controls import DEFAULT_PROFILE
 from .specs import SpecError
 
@@ -35,6 +35,7 @@ CLEAN = "lint_clean"            # the last accepted attempt has no ERROR and no 
 NO_CODE = "no_code_block"       # an answer had no code block, or more than one
 REPEATED = "repeated"           # a correction came back with findings an earlier attempt had
 OUT_OF_ROUNDS = "out_of_rounds"
+NOT_SIMULATED = "not_simulated" # all that is left is where the simulation stops: a person's to check
 FAILED = "backend_failed"       # the backend answered with an error
 
 ANSWER_FORMAT = DEFAULT_PROFILE.assist.ANSWER_FORMAT
@@ -71,10 +72,10 @@ def the_code(answer: str) -> Tuple[Optional[str], int]:
 
 def fingerprint(findings: Iterable[Diagnostic]) -> tuple:
     """What makes two attempts' findings the same: rule, token and message of
-    each ERROR and WARNING, but not the line, which moves when a line is added
+    each finding to correct, but not the line, which moves when a line is added
     above. The messages carry the values (R0.5, Q0.4), so a changed value is a
     changed finding."""
-    return tuple(sorted((d.rule, d.token or "", d.message) for d in blocking(findings)))
+    return tuple(sorted((d.rule, d.token or "", d.message) for d in correctable(findings)))
 
 
 def dropped(draft: str, correction: str, snippet: bool, protected=(), *, profile=DEFAULT_PROFILE) -> Tuple[str, ...]:
@@ -85,7 +86,7 @@ def dropped(draft: str, correction: str, snippet: bool, protected=(), *, profile
 
 def _listed(findings: Iterable[Diagnostic]) -> str:
     rows = []
-    for d in blocking(findings):
+    for d in correctable(findings):
         row = f"- Line {d.line}, {d.severity} {d.rule}: {d.message}"
         if d.hint:
             row += f" Fix: {d.hint}"
@@ -170,7 +171,8 @@ def verify(client, request: str, system: Optional[str], linter,
     sees its own earlier answers. A correction is rejected when it drops
     what the draft had (see dropped); the model is told why, and the
     rejection counts as a round. The loop stops when an attempt is lint
-    clean, when a correction's findings repeat an earlier attempt's, when
+    clean, when all that is left is an operation the simulator cannot
+    follow, when a correction's findings repeat an earlier attempt's, when
     an answer has no single code block, when the backend fails, or after
     `corrections` rounds.
 
@@ -211,6 +213,9 @@ def verify(client, request: str, system: Optional[str], linter,
     while stop is None:
         if is_lint_clean(accepted.findings):
             stop = CLEAN
+            break
+        if not correctable(accepted.findings):
+            stop = NOT_SIMULATED
             break
         if len(attempts) - 1 >= corrections:
             stop = OUT_OF_ROUNDS
