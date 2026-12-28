@@ -102,6 +102,10 @@ class GCodeParser:
         # x and z are the programmed point, which the next block counts from.
         # After a chamfer or a rounding the tool stands past it, here.
         self._past_corner = None
+        # Axes whose position no block has named: both at the start, where the
+        # tool was left by hand or by the last program, and those a G28 or G30
+        # has sent home. x and z still hold a number for them.
+        self._unknown = {'X', 'Z'}
         self._last_row = None   # of the contour a reader walks: a corner cannot reach beyond
         self.cycle = None  # Last canned cycle seen (G70-G76), informational
         # Where the program ended: line, the M-code, and the position there.
@@ -285,7 +289,8 @@ class GCodeParser:
                     break
 
         if self.state.apply_auxiliary(line, self.tool_format):
-            self._tool_changes.append(ToolChange(line_num, self.tool, self._tool_at()))
+            self._tool_changes.append(ToolChange(
+                line_num, self.tool, None if self._unknown else self._tool_at()))
             tool_info = self.tool_items.get(self.tool, {})
             self.tnr = insert_radius(tool_info)
             self.nose_direction = nose_direction_of(tool_info)
@@ -306,6 +311,9 @@ class GCodeParser:
 
         if self.comp == 'G40':
             self._comp_started = False
+
+        if 28 in line.g_codes or 30 in line.g_codes:
+            self._unknown |= {axis for axis, named in (('X', line.has_x), ('Z', line.has_z)) if named}
 
         if not NON_MOTION_CODES.isdisjoint(line.g_codes):
             return
@@ -329,6 +337,10 @@ class GCodeParser:
             self._add_arc(new_x, new_z, has_center, radius, line_num)
             return
 
+        if self.mode == 'G00' and self._unknown:
+            self._arrive(line, (new_x, new_z))
+            return
+
         # Record movement (if position changes)
         words = corner_words(line, self.mode)
         if new_x != self.x or new_z != self.z or words:
@@ -346,6 +358,21 @@ class GCodeParser:
             self.x = new_x
             self.z = new_z
             # A rapid under G41 or G42 is the start-up as well.
+            self._comp_started = self.comp != 'G40'
+
+    def _arrive(self, line, target):
+        """A rapid from a place the program does not name.
+
+        It was drawn from X0 Z0 at the start, out of the middle of the part,
+        and after a G28 from the last cut. No machine makes those moves. The
+        tool turns up where it is sent once both axes are named; the chuck
+        check still sees that point. A cut has to start somewhere, so for one
+        the last numbers are taken, X0 Z0 at the start (see _append_motion).
+        """
+        self._unknown -= {axis for axis in 'XZ' if line.text(axis) is not None}
+        self.x, self.z = target
+        if (line.has_x or line.has_z) and not self._unknown:
+            self._append_motion(Move(line.line, target, target, 'rapid'))
             self._comp_started = self.comp != 'G40'
 
     def _tool_at(self):
@@ -383,6 +410,7 @@ class GCodeParser:
         return move
 
     def _append_motion(self, move):
+        self._unknown.clear()
         self._moves.append(move)
         hit = chuck_collision(move, self.chuck_z, self.chuck_diameter, steps=self.ARC_SAMPLE_STEPS)
         if hit is not None:
@@ -573,6 +601,7 @@ class GCodeParser:
         reader = type(self)(chuck_z=self.chuck_z,
                              chuck_diameter=self.chuck_diameter, tools=self.tool_items)
         reader.x, reader.z = self.x, self.z
+        reader._unknown = set()
         reader.mode = self.mode
         # A corner looks at the move after it, but not past the contour: Q
         # must not be in the middle of one (B-64604EN-1/01, 4.2.8).

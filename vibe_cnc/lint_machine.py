@@ -4,6 +4,7 @@ from typing import List
 
 from .arc_geometry import sample_arc
 from .diagnostics import ERROR, WARNING, Diagnostic
+from .fanuc_corners import OWN_WORDS
 from .ir import Arc
 from .tool_data import insert_radius, tip_number
 
@@ -90,11 +91,14 @@ def compensation_findings(analysis, snippet):
             pending_entry = True
         if 40 in ln.g_codes:
             comp_active = pending_entry = False
-        if pending_entry and ln.line in first_moves:
+        # A rapid that names one axis while the other is unknown draws nothing.
+        rapid = (analysis.modal[ln.line]["motion"] == "G00" and (ln.has_x or ln.has_z)
+                 and OWN_WORDS.isdisjoint(ln.g_codes))
+        if pending_entry and (rapid or ln.line in first_moves):
             pending_entry = False
-            move = first_moves[ln.line]
-            if move.purpose == "rapid":
-                finds.append(Diagnostic(move.line, WARNING, "TNR_LEADIN_RAPID",
+            move = first_moves.get(ln.line)
+            if move is None or move.purpose == "rapid":
+                finds.append(Diagnostic(ln.line, WARNING, "TNR_LEADIN_RAPID",
                                         "Lead-in must not use G00 — use G01.",
                                         hint="Make the first move with G41/G42 a G01."))
             elif isinstance(move, Arc):
@@ -153,8 +157,9 @@ def clearance_findings(analysis, snippet):
         change = changes.get(line)
         if change and change.tool not in (0, tool):
             tool = change.tool
-            z = change.at[1]
-            why = _obstruction(path.stock, cut, home, z)
+            # Without a position nothing has been cut yet, or the tool is home.
+            z = change.at[1] if change.at is not None else None
+            why = _obstruction(path.stock, cut, home, z) if z is not None else None
             if why:
                 word = f"T{block.text('T')}"
                 moving = move is not None and move.line == line

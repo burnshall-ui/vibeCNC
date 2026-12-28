@@ -110,7 +110,7 @@ class WhatHoldsForEveryProgramTests(unittest.TestCase):
             with self.subTest(program=name):
                 moves = parse(code)[0].toolpath.moves
                 self.assertGreater(len(moves), 10)
-                self.assertEqual(moves[0].start, (0.0, 0.0))
+                self.assertEqual(moves[0].start, moves[0].end)      # from nowhere known
                 for before, after in zip(moves, moves[1:]):
                     self.assertAlmostEqual(before.end[0], after.start[0], places=9)
                     self.assertAlmostEqual(before.end[1], after.start[1], places=9)
@@ -165,9 +165,9 @@ class WhatAProgramBecomesTests(unittest.TestCase):
 
     def test_the_blank_and_the_tools(self):
         self.assertEqual(self.toolpath.stock, Stock(52.0, 80.0, 0.5))
-        # T0101 at the start, T0303 where G40 G00 X60. left the tool.
+        # T0101 before the program has placed the tool, T0303 where G40 G00 X60. left the tool.
         self.assertEqual(self.toolpath.tool_changes,
-                         (ToolChange(3, 1, (0.0, 0.0)), ToolChange(18, 3, (60.0, -60.0))))
+                         (ToolChange(3, 1, None), ToolChange(18, 3, (60.0, -60.0))))
 
     def test_every_kind_of_move_is_there(self):
         purposes = {m.purpose for m in self.toolpath.moves if isinstance(m, Move)}

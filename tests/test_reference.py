@@ -101,10 +101,11 @@ class ReferenceProgramTests(unittest.TestCase):
         self.assertAlmostEqual(total, expected, places=9)
 
     def test_rapid_path_length(self):
-        # hypot(26,2) for the approach, hypot(11,15) onto the end of the
-        # contour, hypot(2,5) for the U4./W5. reposition.
-        expected = math.hypot(26.0, 2.0) + math.hypot(11.0, 15.0) + math.hypot(2.0, 5.0)
-        self.assertAlmostEqual(expected, 50.063049666, places=6)
+        # Nothing for the approach, which comes from a place the program does
+        # not name; hypot(11,15) onto the end of the contour, hypot(2,5) for
+        # the U4./W5. reposition: 18.601075238 + 5.385164807.
+        expected = math.hypot(11.0, 15.0) + math.hypot(2.0, 5.0)
+        self.assertAlmostEqual(expected, 23.986240045, places=6)
 
         total = sum(segment_length(s) for s in outside_the_cycle(self.paths["rapid"]))
         self.assertAlmostEqual(total, expected, places=9)

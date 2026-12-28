@@ -35,7 +35,7 @@ class EditorAnalysisTests(unittest.TestCase):
     def test_failed_edit_discards_previous_blocks_and_path_and_can_be_retried(self):
         first = self.session.refresh()
         self.assertTrue(first.collisions)
-        self.session.source = "G00 X20"
+        self.session.source = "G00 X20 Z0"
         with patch.object(self.session.parser, "analyze", side_effect=ValueError("broken input")):
             failed = self.session.refresh()
         self.assertEqual(failed.source, self.session.source)

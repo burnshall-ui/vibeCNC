@@ -36,7 +36,7 @@ class PlaybackControllerTests(unittest.TestCase):
 
     def cycle(self, moves=5):
         """A known number of moves in a block with its own optional stop."""
-        analysis = parse("G00 X40.\nG01 Z-5. M01\nG00 X60.\nM30")
+        analysis = parse("G00 X40. Z0.\nG01 Z-5. M01\nG00 X60.\nM30")
         first, _, last = analysis.toolpath.moves
         passes = tuple(Move(2, (40., -i), (40., -i - 1), 'cut') for i in range(moves))
         path = Toolpath(moves=(first, *passes, last))

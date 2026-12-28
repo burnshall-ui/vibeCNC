@@ -40,8 +40,9 @@ def paths_of(parser, code=None) -> dict:
             order.append((move.purpose, len(paths[move.purpose]) - 1, move.line))
     stock = toolpath.stock
     paths.update({
-        'tool_changes': [{'x': change.at[0], 'z': change.at[1], 'tool': change.tool,
-                          'line': change.line} for change in toolpath.tool_changes],
+        'tool_changes': [{'x': change.at and change.at[0], 'z': change.at and change.at[1],
+                          'tool': change.tool, 'line': change.line}
+                         for change in toolpath.tool_changes],
         'collisions': [segment_of[id(hit)] if isinstance(hit, Move) else hit
                        for hit in parser.collisions],
         'comp_cut': [[move.start, move.end, move.line] for move in toolpath.compensated

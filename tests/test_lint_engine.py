@@ -263,6 +263,18 @@ class LintEngineThreadingTests(unittest.TestCase):
 class LintEngineRetractTests(unittest.TestCase):
     """VC-10: G28 and the U/W words are how a Fanuc lathe retracts."""
 
+    def test_a_reference_run_clears_the_tool_until_it_is_placed_again(self):
+        head = "G97 S500 M03\nT0101\nG00 X40. Z2.\nG01 Z-20. F0.2\nG28 U0 W0\n"
+        engine = LintEngine(make_cfg())
+        for tail, lines in (("T0303\nG28 U0 W0\nT0505", []),
+                            ("G00 X42.\nT0303", []),               # Z is still at home
+                            ("G00 X42. Z-10.\nT0303", [7]),        # back beside the part
+                            ("G00 X42.\nZ-10.\nT0303", [8]),
+                            ("G00 X42.\nZ5.\nT0303", [])):
+            with self.subTest(tail):
+                found = engine.run_all(head + tail, snippet=True)
+                self.assertEqual([f.line for f in rules(found, "RETRACT_BEFORE_TOOL_CHANGE")], lines)
+
     def test_a_return_in_a_skipped_contour_clears_neither_checkpoint(self):
         code = ("G00 X40 Z-2 M03\nG71 U1\nG71 P10 Q20\nN10 G00 X30\n"
                 "G28 U0 W0\nN20 G01 Z-5\nT0202\nM30")
@@ -413,6 +425,7 @@ class LeadInTests(unittest.TestCase):
 
     def test_first_move_including_the_enabling_line(self):
         self.assertEqual(self.found("G42 G00 X20"), [(1, "TNR_LEADIN_RAPID")])
+        self.assertEqual(self.found("G42\nG28 U0 W0\nG00 X20\nZ2"), [(3, "TNR_LEADIN_RAPID")])
         self.assertEqual(self.found("G41\n(G01 X1)\n\n\n\n\nG04 X2\nW2"),
                          [(8, "TNR_LEADIN_RAPID")])
         self.assertEqual(self.found("G42\nG02 U4 R2"), [(2, "TNR_LEADIN_ARC")])

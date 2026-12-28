@@ -27,6 +27,8 @@ def draw_tool_changes(ax, shown, marker, label_color, tool_format) -> list:
     """
     at_position = {}
     for tc in shown:
+        if tc.at is None:
+            continue        # called at a place the program does not name
         key = (round(tc.at[1], 3), round(tc.at[0], 3))
         at_position.setdefault(key, []).append(tc.tool)
 

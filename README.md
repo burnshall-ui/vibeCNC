@@ -244,6 +244,9 @@ They remain `verified = false` pending checks on the actual 0i-TF Plus.
   results cover only the earlier moves.** Lint reports
   `SIMULATION_INCOMPLETE` even for snippets and continues source checks.
   Work coordinate labels do not translate the toolpath into machine coordinates.
+- Where the tool stands before the first `G00` that places both X and Z is not known, nor
+  after `G28` or `G30`. No path is drawn from there: the tool appears where the program
+  sends it. The way to that point is not checked.
 - Chamfers and roundings at the end of a `G01` move are simulated: `,C1.` and
   `,R2.` between any two straight moves, and `I`, `K` or `R` without the comma
   between a move along X and one along Z. Their sign must match the next

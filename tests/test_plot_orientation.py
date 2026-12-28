@@ -449,10 +449,12 @@ class PlotViewTests(unittest.TestCase):
 
     def test_a_tool_change_without_motion_updates_the_tool_in_both_directions(self):
         widget = self.tooled("T0101\nG00 X40. Z1.\nT0505\nM00\nG01 Z-4.")
-        widget.set_live_max_line(1)
-        self.assertTrue(self.drawn_with(widget, 'insert'))
+        widget.set_live_max_line(1)     # called, but nobody knows where it is
+        self.assertFalse(self.drawn_with(widget, 'insert'))
+        self.assertIsNone(widget._tool_point())
         widget.set_live_max_line(2)
         self.assertTrue(self.drawn_with(widget, 'insert'))
+        self.assertEqual(widget._tool_point(), (40., 1.))
         for line in (3, 4):
             widget.set_live_max_line(line)
             self.assertTrue(self.drawn_with(widget, 'drill'))
@@ -461,6 +463,17 @@ class PlotViewTests(unittest.TestCase):
         widget.set_live_max_line(2)
         self.assertTrue(self.drawn_with(widget, 'insert'))
         self.assertFalse(self.drawn_with(widget, 'drill'))
+
+    def test_no_line_leads_from_the_zero_to_the_first_position(self):
+        widget = self.tooled("T0101\nG00 X40. Z6.\nG01 Z-4. F0.1\nG28 U0 W0\nT0505\nG00 X0. Z5.\nG01 Z-9.")
+        lengths = [len(widget._scene[('move', i)]) for i in range(4)]
+        self.assertEqual(lengths, [0, 1, 0, 1])
+        self.assertEqual([t.get_text().strip() for t in widget.ax.texts if t.get_text().strip().startswith('T')], [])
+        widget.set_live_max_line(5)     # at the reference point, out of the picture
+        self.assertFalse(self.drawn_with(widget, 'drill'))
+        widget.set_live_max_line(6, glide_ms=50)
+        self.assertTrue(self.drawn_with(widget, 'drill'))
+        self.assertEqual(widget._tool_point(), (0., 5.))
 
     def test_unknown_tool_clears_the_previous_insert_without_a_move(self):
         widget = self.tooled("T0101\nG00 X40. Z1.\nT9901")

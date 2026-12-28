@@ -34,7 +34,8 @@ Purpose = Literal["rapid", "cut", "finish", "thread", "comp"]
 
 @dataclass(frozen=True)
 class Move:
-    """A straight move."""
+    """A straight move. One that starts where it ends brings the tool into
+    the picture: it came from somewhere the program does not say."""
     line: int                           # 1-based line of the block that made it
     start: Point
     end: Point
@@ -58,7 +59,7 @@ class Arc:
 class ToolChange:
     line: int
     tool: int                           # T0303 is tool 3
-    at: Point                           # where the tool stood when it was called
+    at: Optional[Point]                 # where the tool stood when it was called; None: not known
 
 
 @dataclass(frozen=True)

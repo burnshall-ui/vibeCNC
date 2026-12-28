@@ -425,6 +425,8 @@ class ToolpathPlotWidget(QWidget):
         colour = self._colour_of(move)
         if isinstance(move, Arc):
             return [self._draw_arc(move, color=colour, linewidth=1.6, zorder=2)]
+        if move.start == move.end:
+            return []       # the tool turns up here; where it came from is not known
         (x1, z1), (x2, z2) = move.start, move.end
         kind = move.purpose
         if kind == 'rapid':

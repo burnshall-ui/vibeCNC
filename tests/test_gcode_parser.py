@@ -142,7 +142,7 @@ class SimulationLimitTests(unittest.TestCase):
                 "T0202 G75 X20 Z-10 P2000 F0.05\n")
         a = parser.analyze(code)
         self.assertEqual([(tc.line, tc.tool, tc.at) for tc in a.toolpath.tool_changes],
-                         [(1, 1, (0.0, 0.0)), (4, 2, (40.0, -10.0))])
+                         [(1, 1, None), (4, 2, (40.0, -10.0))])
         self.assertEqual((parser.tnr, parser.nose_direction), (0.8, 3))
 
     def test_negative_g76_allowance_never_cuts_deeper_than_thread_height(self):
@@ -271,9 +271,9 @@ class GCodeParserCommentTests(unittest.TestCase):
     def test_inline_semicolon_comments_do_not_change_mode_or_axes(self):
         parser = GCodeParser()
 
-        paths = paths_of(parser, "G00 X20 ; G01 X40 Z-2")
+        paths = paths_of(parser, "G00 X20 Z0 ; G01 X40 Z-2")
 
-        self.assertEqual(paths["rapid"], [[(0.0, 0.0), (20.0, 0.0), 1]])
+        self.assertEqual(paths["rapid"], [[(20.0, 0.0), (20.0, 0.0), 1]])
         self.assertEqual(paths["cut"], [])
 
 
@@ -320,7 +320,7 @@ class GCodeParserCycleTests(unittest.TestCase):
         paths = paths_of(parser, "G00 X52. Z0.\nG71 U1.0 R0.5\nG71 P100 Q200 U0.3 W0.1 F0.25")
 
         # Only the G00 approach may appear; the U/W of the cycle are allowances.
-        self.assertEqual(paths["rapid"], [[(0.0, 0.0), (52.0, 0.0), 1]])
+        self.assertEqual(paths["rapid"], [[(52.0, 0.0), (52.0, 0.0), 1]])
         self.assertEqual(paths["cut"], [])
         self.assertEqual(parser.f, 0.25)
 
@@ -546,6 +546,59 @@ class GCodeParserArcSideTests(unittest.TestCase):
 
         self.assertGreater(self._side_of_centre(ccw), 0.0)   # left of travel
         self.assertLess(self._side_of_centre(cw), 0.0)        # right of it
+
+
+class UnknownStartTests(unittest.TestCase):
+    """Where the tool stands before the program places it, nobody knows.
+
+    The first rapid was drawn from X0 Z0, out of the middle of the part, and
+    the one after a G28 from the last cut, straight through it.
+    """
+
+    def moves(self, source, **kwargs):
+        return [(m.line, m.start, m.end) for m in
+                GCodeParser(tools={}, **kwargs).analyze(source).toolpath.moves]
+
+    def test_the_tool_turns_up_where_the_first_rapid_sends_it(self):
+        self.assertEqual(self.moves("T0101\nG00 X52. Z2.\nZ-5."),
+                         [(2, (52.0, 2.0), (52.0, 2.0)), (3, (52.0, 2.0), (52.0, -5.0))])
+
+    def test_it_takes_both_axes(self):
+        for first, second in (("X52.", "Z2."), ("Z2.", "X52.")):
+            with self.subTest(first):
+                self.assertEqual(self.moves(f"G00 {first}\nM08\n{second}\nX60."),
+                                 [(3, (52.0, 2.0), (52.0, 2.0)), (4, (52.0, 2.0), (60.0, 2.0))])
+
+    def test_an_increment_from_an_unknown_place_leads_to_an_unknown_place(self):
+        self.assertEqual(self.moves("G00 U10. W5.\nU-2.\nX30. W1.\nX52. Z2."),
+                         [(4, (52.0, 2.0), (52.0, 2.0))])
+
+    def test_after_a_reference_run_the_axes_it_moved_are_unknown_again(self):
+        start = "G00 X52. Z2.\nG01 X20. Z-30. F0.2\n"
+        for home in ("G28 U0 W0", "G30 P2 U0 W0", "G28 X60. Z5."):
+            with self.subTest(home):
+                self.assertEqual(self.moves(start + home + "\nT0303\nG00 X24.\nZ3.\nZ1.")[2:],
+                                 [(6, (24.0, 3.0), (24.0, 3.0)), (7, (24.0, 3.0), (24.0, 1.0))])
+        # X alone: the tool comes down at the Z it still has.
+        self.assertEqual(self.moves(start + "G28 U0\nG00 X60.\nZ3.")[2:],
+                         [(4, (60.0, -30.0), (60.0, -30.0)), (5, (60.0, -30.0), (60.0, 3.0))])
+        self.assertEqual(self.moves(start + "G28 U0\nG00 Z3.\nX24.")[2:], [(5, (24.0, 3.0), (24.0, 3.0))])
+
+    def test_a_tool_called_at_an_unknown_place_has_none(self):
+        a = GCodeParser(tools={}).analyze(
+            "T0101\nG00 X52. Z2.\nT0202\nG28 U0 W0\nT0303\nG00 X40. Z1.\nT0404")
+        self.assertEqual([(c.tool, c.at) for c in a.toolpath.tool_changes],
+                         [(1, None), (2, (52.0, 2.0)), (3, None), (4, (40.0, 1.0))])
+
+    def test_turning_up_inside_the_chuck_is_still_a_collision(self):
+        hits = GCodeParser(chuck_z=-50.0, chuck_diameter=100.0, tools={}).analyze
+        self.assertEqual([h.line for h in hits("G00 X60. Z-60.\nX200.").collisions], [1, 2])
+        self.assertEqual(hits("G00 X60. Z2.\nX200.").collisions, ())
+
+    def test_a_cut_without_a_position_still_starts_at_the_last_numbers(self):
+        # A fragment such as G01 X30. has to be drawn from somewhere.
+        self.assertEqual(self.moves("G01 X30. Z-5.\nG00 Z2."),
+                         [(1, (0.0, 0.0), (30.0, -5.0)), (2, (30.0, -5.0), (30.0, 2.0))])
 
 
 class GCodeParserCompensationTests(unittest.TestCase):
@@ -933,13 +986,13 @@ class GCodeParserProgramEndTests(unittest.TestCase):
                 paths_of(parser, f"G00 X40. Z5.\n{end}\nG00 X60.")
 
                 self.assertEqual(parser.program_end["code"], code)
-                self.assertEqual(paths_of(parser)["rapid"], [[(0.0, 0.0), (40.0, 5.0), 1]])
+                self.assertEqual(paths_of(parser)["rapid"], [[(40.0, 5.0), (40.0, 5.0), 1]])
 
     def test_what_only_looks_like_an_end_is_none(self):
         for text in ("M300", "M20", "(M30)", "G00 X40. ; M30"):
             with self.subTest(text=text):
                 parser = GCodeParser()
-                paths_of(parser, f"{text}\nG00 X60.")
+                paths_of(parser, f"{text}\nG00 X60. Z5.")
 
                 self.assertIsNone(parser.program_end)
                 self.assertEqual(paths_of(parser)["rapid"][-1][1][0], 60.0)    # drawn on

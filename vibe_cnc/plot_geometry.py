@@ -36,7 +36,7 @@ def closest_line(path: Toolpath, point: Point, live_line: int | None = None) -> 
     best = math.inf
     line = None
     for change in path.tool_changes:
-        if live_line is None or change.line <= live_line:
+        if change.at is not None and (live_line is None or change.line <= live_line):
             distance = math.hypot((point[0] - change.at[0]) / 2., point[1] - change.at[1])
             if distance < best:
                 best, line = distance, change.line
