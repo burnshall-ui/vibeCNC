@@ -415,6 +415,18 @@ class Main(QMainWindow):
         """An answer to something the operator asked for opens the assist."""
         self.dock.show_page(self.ASSIST_PAGE)
 
+    def _once_released(self, open_dialog):
+        """Open a dialog from a right click, but not before the button is up.
+
+        The click arrives with the press. A dialog opened then keeps the
+        release from this window, which took the button for held from there on
+        and gave every later click to the table: all keys were dead until the
+        next start (macOS)."""
+        if QApplication.mouseButtons() == Qt.MouseButton.NoButton:
+            open_dialog()
+        else:
+            QTimer.singleShot(10, lambda: self._once_released(open_dialog))
+
     def on_macro_double_click(self, index):
         """Double click on Macro → Insert in Editor"""
         if not index.isValid():
@@ -441,8 +453,8 @@ class Main(QMainWindow):
             return
 
         # Open Macro-Editor Dialog
-        dialog = MacroEditorDialog(self.macroTable.model(), macro_nr=nr, parent=self)
-        dialog.exec()
+        self._once_released(
+            lambda: MacroEditorDialog(self.macroTable.model(), macro_nr=nr, parent=self).exec())
 
     def on_new_tool_clicked(self):
         """'+ NEW TOOL' Button - Open dialog for new tool"""
@@ -1261,8 +1273,7 @@ class Main(QMainWindow):
         tool_num = tool_row[0]
 
         # Open tool editor
-        dlg = ToolEditorDialog(self.table.model(), tool_num, self)
-        dlg.exec()
+        self._once_released(lambda: ToolEditorDialog(self.table.model(), tool_num, self).exec())
     
     def on_tool_double_click(self, index):
         """Insert the selected tool. Library limits are not cutting parameters."""

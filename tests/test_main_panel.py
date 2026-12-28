@@ -327,6 +327,24 @@ class OperatorPanelTests(PanelCase):
         self.press(win, win.btnCycleStart, 0)
         self.assertEqual(win.sim_state, "RUNNING")
 
+    def test_a_right_click_opens_the_editor_once_the_button_is_up(self):
+        # Opened with the button down, the dialog kept the release from the
+        # window, and every click after it went to the table.
+        win = self.window()
+        for table, name, open_it in ((win.table, "ToolEditorDialog", win.on_tool_right_click),
+                                     (win.macroTable, "MacroEditorDialog", win.on_macro_right_click)):
+            with self.subTest(dialog=name), mock.patch.object(self.module, name) as dialog, \
+                    mock.patch.object(self.module.QApplication, "mouseButtons",
+                                      return_value=Qt.MouseButton.RightButton) as held:
+                open_it(table.visualRect(table.model().index(0, 0)).center())
+                QTest.qWait(50)
+                dialog.assert_not_called()
+                held.return_value = Qt.MouseButton.NoButton
+                QTest.qWait(50)
+                dialog.return_value.exec.assert_called_once_with()
+                open_it(table.visualRect(table.model().index(0, 0)).center())
+                self.assertEqual(dialog.return_value.exec.call_count, 2, "from the keyboard, at once")
+
     def test_a_key_that_has_nothing_to_do_says_so(self):
         win = self.window("")
         self.press(win, win.btnCycleStart)
